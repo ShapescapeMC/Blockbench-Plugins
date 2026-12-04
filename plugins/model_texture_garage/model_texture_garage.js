@@ -1442,6 +1442,15 @@
 				cache.dab++;
 				cache.dabX = opts.x; cache.dabY = opts.y;
 			}
+			// the jump to another cube's face lands somewhere else in the texture: that is no
+			// movement, so start measuring afresh there and keep the direction the stroke had
+			const cur = typeof Painter !== 'undefined' && Painter.current;
+			const faceKey = cur && cur.element ? cur.element.uuid + '/' + cur.face : '';
+			if (faceKey !== cache.dirFace) {
+				cache.dirFace = faceKey;
+				cache.dirX = opts.x; cache.dirY = opts.y;
+				return;
+			}
 			if (cache.dirX === null) { cache.dirX = opts.x; cache.dirY = opts.y; return; }
 			const mx = Math.abs(opts.x - cache.dirX), my = Math.abs(opts.y - cache.dirY);
 			if (Math.max(mx, my) < STROKE_STEP) return;
@@ -5768,7 +5777,7 @@
 		author: 'Shapescape',
 		description: 'Brushes for pixel art edges, highlights, shadows, noise and block cells, a colour reference panel, and a tool to add and cut out cubes on the block grid.',
 		icon: 'garage',
-		version: '1.15.1',
+		version: '1.15.2',
 		min_version: '5.0.0',
 		variant: 'both',
 		onload() {
