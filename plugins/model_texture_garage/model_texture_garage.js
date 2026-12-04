@@ -11,7 +11,8 @@
  * - Highlight and Shadow Brushes: draw lines along edges, following every
  *   step, with breaks and thickness from line presets.
  * - Block Grid Brush: fills whole block cells on the model's block grid.
- * Plus a Texture Reference panel to pick colours from a zoomed view.
+ * Plus a Texture Reference panel to pick colours from a zoomed view, and two
+ * switches for every brush: Paint Across Cubes and Keep Hollow Openings.
  *
  * Modelling, in the Edit tab:
  * - Block Grid Cube tool: click a face to add a cube on the block grid, or
@@ -76,7 +77,9 @@
 			grid_show: true,      // draw the block grid on the model while the Block Grid Brush is selected
 			grid_show_modes: {},  // the same for the other brushes: mode -> true to show it there too
 			edge_on_grid: false,  // Edge Noise Brush: only break up the block-grid line nearest the brush
-			edge_line_place: 'center' // where the noise sits on that line: 'center', 'inner' (the block painted in) or 'outer' (the block next to it)
+			edge_line_place: 'center', // where the noise sits on that line: 'center', 'inner' (the block painted in) or 'outer' (the block next to it)
+			paint_across: true,   // brush strokes carry on over every cube they pass, with no gaps at the seams
+			keep_holes: true      // see-through pixels in an otherwise painted face (hollow openings) stay see-through
 		};
 		const STORAGE_KEY = 'edge_noise_brush_settings';
 		const WEB_PRESETS_KEY = 'edge_noise_brush_presets';
@@ -1583,7 +1586,10 @@
 				cache.coverage[i] = 0;
 			}
 			let d = 0;
-			if (typeof opts.x === 'number' && opts.size > 1) {
+			// with Blockbench's screen-space brush the pixel can sit on another face, far away in the
+			// texture: the painter's own falloff (alpha) already says how far from the brush it is
+			const screenSpace = typeof Painter !== 'undefined' && Painter.current && Painter.current.use_screen_projection;
+			if (!screenSpace && typeof opts.x === 'number' && opts.size > 1) {
 				d = Math.hypot(x + 0.5 - opts.x, y + 0.5 - opts.y) / (opts.size / 2);
 			}
 			const c = noiseCoverage(settings, d, Math.max(0, Math.min(1, alpha)));
@@ -1722,6 +1728,8 @@
 				vue.mode = mode;
 				vue.is_app = isApp;
 				vue.grow_mode = settings.grow_mode;
+				vue.paint_across = !!settings.paint_across;
+				vue.keep_holes = !!settings.keep_holes;
 				vue.noise = {
 					density: settings.noise_density, falloff: settings.noise_falloff,
 					grain: settings.noise_grain, seed: settings.noise_seed
@@ -2308,6 +2316,8 @@
 							texture_too_large: false,
 							noise: { density: 0, falloff: 0, grain: 1, seed: 1 },
 							grow_mode: 'brush',
+							paint_across: !!settings.paint_across,
+							keep_holes: !!settings.keep_holes,
 							grid: { size: '16', follow: true, show: true, show_here: false, edge_on_grid: false, edge_line_place: 'center' }
 						};
 					},
@@ -2343,6 +2353,7 @@
 						setNoise(key, event) { setNoiseSetting(key, event.target.value); },
 						setOption(key, value) { setPresetOption(this.mode, this.selected, key, value); },
 						setGrid(key, value) { setGridSetting(key, value); },
+						setPaint(key, value) { setPaintSetting(key, value); },
 						setGrowMode(value) {
 							settings.grow_mode = value;
 							saveSettings();
@@ -2352,6 +2363,14 @@
 					},
 					template: `
 						<div class="edge_noise_panel">
+							<div class="edge_noise_slider" title="Brush strokes carry on over every cube they pass, with no gaps at the seams, whatever the Brush Lock Mode. Also in the Brush tool bar, for the normal brush.">
+								<input type="checkbox" :checked="paint_across" @change="setPaint('paint_across', $event.target.checked)">
+								<span>Paint across cubes</span>
+							</div>
+							<div class="edge_noise_slider" title="See-through pixels in an otherwise painted face (hollow openings) stay see-through while you paint over them. Also in the Brush tool bar.">
+								<input type="checkbox" :checked="keep_holes" @change="setPaint('keep_holes', $event.target.checked)">
+								<span>Keep hollow openings</span>
+							</div>
 							<template v-if="mode === 'grid'">
 								<div class="edge_noise_slider" title="How big one cell of the grid is, in texture pixels. Auto uses the size of one block on the face you paint.">
 									<span>Block size</span>
@@ -2593,6 +2612,201 @@
 		`;
 		let styleNode;
 
+		/* --- painting across cubes --- */
+
+		/*
+		 * Blockbench's brush already follows the cursor from one cube to the next,
+		 * unless Brush Lock Mode keeps it on one cube or face. Where it does move on,
+		 * it starts afresh on the new face, so a quick stroke leaves gaps at the
+		 * seams. With "Paint across cubes" on, every brush stroke (normal brush, our
+		 * modes, eraser) ignores an element or face lock for that stroke, and long
+		 * mouse moves are split into short steps, so each seam gets painted.
+		 */
+		let acrossStroke = null;
+		let paintOriginal = null;
+		const ACROSS_STEP = 3; // screen pixels between the steps a long move is split into
+
+		function acrossApplies() {
+			if (!settings.paint_across || typeof Toolbox === 'undefined') return false;
+			const t = Toolbox.selected;
+			return !!(t && t.brush && !['draw_shape_tool', 'gradient_tool', 'fill_tool', 'color_picker'].includes(t.id));
+		}
+		function stepEvent(event, x, y) {
+			try {
+				return new PointerEvent(event.type || 'pointermove', {
+					clientX: x, clientY: y, screenX: x, screenY: y,
+					pressure: event.pressure, pointerType: event.pointerType, pointerId: event.pointerId,
+					buttons: event.buttons, button: event.button,
+					shiftKey: event.shiftKey, ctrlKey: event.ctrlKey, altKey: event.altKey, metaKey: event.metaKey,
+					tiltX: event.tiltX, tiltY: event.tiltY, bubbles: false
+				});
+			} catch (e) {
+				return Object.assign(Object.create(event), { clientX: x, clientY: y });
+			}
+		}
+		function hookPaintStrokes() {
+			if (typeof Painter === 'undefined' || paintOriginal) return;
+			paintOriginal = {
+				start: Painter.startPaintToolCanvas,
+				move: Painter.movePaintToolCanvas,
+				stop: Painter.stopPaintToolCanvas
+			};
+			Painter.startPaintToolCanvas = function (data, e) {
+				acrossStroke = null;
+				holeFaces = null;
+				const event = e || (data && data.event);
+				if (acrossApplies() && event && typeof event.clientX === 'number') {
+					acrossStroke = { x: event.clientX, y: event.clientY, lock: null };
+					const lock = BarItems.brush_lock_mode;
+					if (lock && (lock.value === 'element' || lock.value === 'face')) {
+						acrossStroke.lock = lock.value;
+						lock.value = 'none';
+					}
+				}
+				return paintOriginal.start.apply(this, arguments);
+			};
+			Painter.movePaintToolCanvas = function (event, data) {
+				if (!acrossStroke || data || !event || typeof event.clientX !== 'number') return paintOriginal.move.apply(this, arguments);
+				const dx = event.clientX - acrossStroke.x, dy = event.clientY - acrossStroke.y;
+				const n = Math.min(80, Math.floor(Math.hypot(dx, dy) / ACROSS_STEP));
+				for (let k = 1; k < n; k++) {
+					paintOriginal.move.call(this, stepEvent(event, acrossStroke.x + dx * k / n, acrossStroke.y + dy * k / n));
+				}
+				acrossStroke.x = event.clientX; acrossStroke.y = event.clientY;
+				return paintOriginal.move.call(this, event);
+			};
+			Painter.stopPaintToolCanvas = function () {
+				const stroke = acrossStroke;
+				acrossStroke = null;
+				try {
+					return paintOriginal.stop.apply(this, arguments);
+				} finally {
+					// the lock goes back to what you had picked
+					if (stroke && stroke.lock && BarItems.brush_lock_mode) BarItems.brush_lock_mode.value = stroke.lock;
+					holeFaces = null;
+				}
+			};
+		}
+		function unhookPaintStrokes() {
+			if (!paintOriginal) return;
+			Painter.startPaintToolCanvas = paintOriginal.start;
+			Painter.movePaintToolCanvas = paintOriginal.move;
+			Painter.stopPaintToolCanvas = paintOriginal.stop;
+			paintOriginal = null;
+		}
+
+		/*
+		 * Hollow openings are see-through pixels in a face that is otherwise
+		 * painted. "Keep hollow openings" leaves those pixels alone while
+		 * painting, so brushing over a hollow doesn't fill its opening back in.
+		 * A face that is see-through all over (a new, empty texture) still
+		 * paints as usual. Worked out per face, once per stroke, as the
+		 * texture was when the stroke reached that face.
+		 */
+		let holeFaces = null; // per stroke: { texture, rects: [{x0,y0,x1,y1,painted?}], tiles: Map }
+		function faceRectsFor(texture) {
+			const rects = [];
+			if (typeof Cube === 'undefined') return rects;
+			const fx = texture.width / (texture.getUVWidth ? texture.getUVWidth() : (Project.texture_width || texture.width));
+			const fy = (texture.display_height || texture.height) / (texture.getUVHeight ? texture.getUVHeight() : (Project.texture_height || texture.height));
+			for (const cube of Cube.all) {
+				for (const key in cube.faces) {
+					const face = cube.faces[key];
+					if (!face || face.texture === null || face.texture === false) continue;
+					if (face.getTexture && face.getTexture() !== texture) continue;
+					const uv = face.uv;
+					if (!uv) continue;
+					const x0 = Math.floor(Math.min(uv[0], uv[2]) * fx), x1 = Math.ceil(Math.max(uv[0], uv[2]) * fx);
+					const y0 = Math.floor(Math.min(uv[1], uv[3]) * fy), y1 = Math.ceil(Math.max(uv[1], uv[3]) * fy);
+					if (x1 > x0 && y1 > y0) rects.push({ x0, y0, x1, y1, painted: undefined });
+				}
+			}
+			return rects;
+		}
+		function isHolePixel(x, y, px, opts) {
+			if (!px || px.a !== 0 || !opts || !opts.texture) return false;
+			const texture = opts.texture;
+			if (!holeFaces || holeFaces.texture !== texture) {
+				const rects = faceRectsFor(texture), tiles = new Map();
+				rects.forEach((r, i) => {
+					for (let ty = r.y0 >> 6; ty <= (r.y1 - 1) >> 6; ty++) for (let tx = r.x0 >> 6; tx <= (r.x1 - 1) >> 6; tx++) {
+						const k = tx + ',' + ty;
+						if (!tiles.has(k)) tiles.set(k, []);
+						tiles.get(k).push(i);
+					}
+				});
+				holeFaces = { texture, rects, tiles };
+			}
+			const list = holeFaces.tiles.get((x >> 6) + ',' + (y >> 6));
+			if (!list) return false;
+			for (const i of list) {
+				const r = holeFaces.rects[i];
+				if (x < r.x0 || x >= r.x1 || y < r.y0 || y >= r.y1) continue;
+				if (r.painted === undefined) r.painted = faceHasPaint(texture, r);
+				if (r.painted) return true;
+			}
+			return false;
+		}
+		function faceHasPaint(texture, r) {
+			try {
+				const data = getCanvas(texture).getContext('2d').getImageData(r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0).data;
+				for (let i = 3; i < data.length; i += 4) if (data[i] > 0) return true;
+			} catch (e) {}
+			return false;
+		}
+
+		/* the two switches, in the Brush tool's tool bar and in the Texture Garage panel */
+		let acrossToggle = null, holesToggle = null;
+		function setPaintSetting(key, value) {
+			settings[key] = !!value;
+			saveSettings();
+			if (key === 'paint_across' && acrossToggle && acrossToggle.value !== settings[key]) acrossToggle.set(settings[key]);
+			if (key === 'keep_holes' && holesToggle && holesToggle.value !== settings[key]) holesToggle.set(settings[key]);
+			refreshPanel();
+		}
+		function addToToolbarOnce(toolbar, item) {
+			if (!toolbar || !toolbar.children) return;
+			for (let i = toolbar.children.length - 1; i >= 0; i--) {
+				const it = toolbar.children[i];
+				if ((typeof it === 'string' ? it : it && it.id) === item.id && it !== item) toolbar.children.splice(i, 1);
+			}
+			try { toolbar.add(item); } catch (e) {}
+		}
+		function createPaintToggles() {
+			acrossToggle = new Toggle('mtg_paint_across_cubes', {
+				name: 'Paint Across Cubes',
+				description: 'Brush strokes carry on over every cube they pass, with no gaps at the seams, whatever the Brush Lock Mode',
+				icon: 'gesture',
+				category: 'paint',
+				default: settings.paint_across,
+				value: settings.paint_across,
+				onChange(value) { setPaintSetting('paint_across', value); }
+			});
+			holesToggle = new Toggle('mtg_keep_hollow_openings', {
+				name: 'Keep Hollow Openings',
+				description: 'See-through pixels in an otherwise painted face (hollow openings) stay see-through while you paint over them',
+				icon: 'select_all',
+				category: 'paint',
+				default: settings.keep_holes,
+				value: settings.keep_holes,
+				onChange(value) { setPaintSetting('keep_holes', value); }
+			});
+			acrossToggle.set(settings.paint_across);
+			holesToggle.set(settings.keep_holes);
+			if (typeof Toolbars !== 'undefined' && Toolbars.brush) {
+				addToToolbarOnce(Toolbars.brush, acrossToggle);
+				addToToolbarOnce(Toolbars.brush, holesToggle);
+			}
+		}
+		function deletePaintToggles() {
+			for (const t of [acrossToggle, holesToggle]) {
+				if (!t) continue;
+				if (typeof Toolbars !== 'undefined' && Toolbars.brush) { try { Toolbars.brush.remove(t); } catch (e) {} }
+				t.delete();
+			}
+			acrossToggle = holesToggle = null;
+		}
+
 		/* --- hooking into the Brush tool --- */
 
 		function hookBrushTool() {
@@ -2629,6 +2843,7 @@
 			};
 
 			tool.brush.changePixel = function (px, py, pxcolor, local_opacity, opts) {
+				if (settings.keep_holes && isHolePixel(px, py, pxcolor, opts)) return pxcolor;
 				if (activeMode) return changePixel(px, py, pxcolor, local_opacity, opts);
 				return original.changePixel.apply(this, arguments);
 			};
@@ -2696,6 +2911,8 @@
 			onload() {
 				styleNode = Blockbench.addCSS(css);
 				hookBrushTool();
+				hookPaintStrokes();
+				createPaintToggles();
 				createPanel();
 				createReferencePanel();
 
@@ -2735,6 +2952,8 @@
 				if (gridMaterial) gridMaterial.dispose();
 				if (markerMaterial) markerMaterial.dispose();
 				unhookBrushTool();
+				unhookPaintStrokes();
+				deletePaintToggles();
 				document.body.classList.remove('edge_noise_brush_active');
 				if (panel) panel.delete();
 				if (referencePanel) referencePanel.delete();
@@ -5545,7 +5764,7 @@
 		author: 'Shapescape',
 		description: 'Brushes for pixel art edges, highlights, shadows, noise and block cells, a colour reference panel, and a tool to add and cut out cubes on the block grid.',
 		icon: 'garage',
-		version: '1.14.0',
+		version: '1.15.0',
 		min_version: '5.0.0',
 		variant: 'both',
 		onload() {

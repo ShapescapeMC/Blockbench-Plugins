@@ -169,6 +169,15 @@ Lines drawn earlier are taken into account. A highlight counts as part of the br
 
 The `Horizontal edges`, `Vertical edges` and `Edge threshold` settings apply to these brushes too. `Follow stroke direction` does not: the line always follows both the flat runs and the steps of an edge, so it stays joined up.
 
+## Painting across cubes
+
+Two switches in the Brush tool bar (and at the top of the Texture Garage panel) work for every brush: the normal brush, the eraser and the brush modes of this plugin.
+
+- `Paint Across Cubes` (on by default): a stroke carries on over every cube it passes, so you can paint a whole surface made of many cubes, such as a chest face after cut-outs and hollows, in one go. It ignores Brush Lock Mode `Element` or `Face` for the stroke (your choice comes back afterwards; `Selected Faces` still applies), and splits quick mouse moves into short steps, so the first pixels on each new cube aren't skipped and the seams get painted.
+- `Keep Hollow Openings` (on by default): see-through pixels in a face that is otherwise painted, such as the opening over a hollow, stay see-through when you paint over them. A face that is see-through all over, like a new empty texture, still paints as usual. Turn it off to paint an opening closed.
+
+For a soft brush that covers seams in a single dab, also turn on Blockbench's own `Screen Space Brush Projection` in the Brush tool bar.
+
 ## Texture Reference panel
 
 The Texture Reference panel is a second, zoomed view of your texture to pick colours from while you paint. It shows in the Paint tab whichever brush you use, and like any panel it can be moved, docked on either side, or floated.
