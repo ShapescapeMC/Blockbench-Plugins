@@ -179,7 +179,11 @@ The `Horizontal edges`, `Vertical edges` and `Edge threshold` settings apply to 
 A line preset can be drawn in two ways:
 
 - **A line over a plain background** (two tones): only the line's shape counts, and the brush paints it in the brush colour.
-- **A whole edge with the line on it** (three tones): the dark and mid tones are the edge, and the brightest tone shows where a highlight goes on it (the darkest, for a shadow). The brush learns from it how deep the line goes from the edge, whether inner corners (the other tone on two sides) get it, and how often and how long the gaps along the edge are. Then it outlines the edge in your texture the same way: every pixel along it, up the sides of each step, in the preset's colour. `Style` switches such a preset to `Line shape` (the way plain line presets work) if you want that instead.
+- **A whole edge with the line on it** (three tones): the dark and mid tones are the edge, and the brightest tone shows where a highlight goes on it (the darkest, for a shadow). The brush learns from it how deep the line goes from the edge, whether inner corners (the other tone on two sides) get it, and how often and how long the gaps along the edge are. Then it outlines the edge in your texture the same way: every pixel along it, up the sides of each step, in the preset's colour. `Style` switches such a preset to `Line shape` (the way plain line presets work) if you want that instead. `Full line` outlines the whole edge without the preset's gaps, corners included.
+
+This works the same for both brushes: for a highlight the brightest tone is the line and sits on the bright side of the edge, for a shadow the darkest tone is the line and sits on the dark side (`Side` switches it).
+
+`Going over again` (Highlight and Shadow panels) fills an area up row by row: going over a line again moves it a step further out from the edge. `adds a row each stroke` (the default): every new stroke over the line adds the next row, on the line's own side only. `adds rows while holding`: going back and forth in one stroke adds rows, up to `Max extra growth per stroke` in the brush settings. `changes nothing`: going over a line again leaves it as it is.
 
 `Colour` in the preset's options picks what the line is painted in: `Preset colour`, `Brush colour`, or `Auto` (the default: the preset's colour for presets drawn as a whole edge, the brush colour otherwise). The swatch next to it shows the preset's line colour.
 ## Painting across cubes

@@ -60,6 +60,7 @@
 			follow_stroke: true, // strokes going up/down only break vertical edges, sideways only horizontal
 			grow_on_repeat: true, // going back over a spot in one stroke grows it again
 			max_growth: 6,       // how many extra growth steps one stroke can add
+			line_grow: 'stroke',  // Highlight/Shadow: going over a line again moves it a step further out: 'stroke' (every new stroke), 'hold' (back and forth in one stroke) or 'off'
 			preset: '',          // preset name, '' = random steps
 			noise_density: 35,   // % of pixels filled in the middle of the brush on the first pass
 			noise_falloff: 70,   // % the density drops from the middle to the edge of the brush
@@ -737,7 +738,7 @@
 		function outlinePass(s, P, opt, color) {
 			const thr = s.threshold;
 			const R = P.outline;
-			const depth = Math.max(1, Math.min(16, R.depth * scaleOf(opt.thickness)));
+			const depth = Math.max(1, Math.min(32, R.depth * scaleOf(opt.thickness) * (1 + (opt.grow | 0))));
 			const gapLen = Math.max(1, Math.round(R.gapLen * scaleOf(opt.length)));
 			const onBright = opt.side !== 'dark';
 			const seed = (s.seed | 0) * 7919 + 17;
@@ -752,10 +753,23 @@
 				run(src, out, w, h, x0, y0, x1, y1) {
 					const [cr, cg, cb] = color;
 					// is q on the other side of an edge from p?
+					const isLine = q => src[q * 4] === cr && src[q * 4 + 1] === cg && src[q * 4 + 2] === cb;
 					const across = (p, q) => {
 						if (src[q * 4 + 3] === 0 || toneDiff(src, p, q) <= thr) return false;
-						// a line painted earlier, in this colour, is no edge to outline
-						if (src[q * 4] === cr && src[q * 4 + 1] === cg && src[q * 4 + 2] === cb) return false;
+						// a line painted earlier, in this colour: with "every stroke" growth the next
+						// row grows on it; otherwise it is no edge to outline
+						if (isLine(q)) {
+							if (!opt.growStrokes || isLine(p)) return false;
+							// grow only on the line's own side: beyond the line (seen from p) must lie the
+							// tone the line outlines, so the band never spreads into the other tone
+							const dx = (q % w) - (p % w), dy = ((q / w) | 0) - ((p / w) | 0);
+							let rx = (q % w) + dx, ry = ((q / w) | 0) + dy, steps = 0;
+							while (rx >= 0 && ry >= 0 && rx < w && ry < h && steps < 32 && isLine(ry * w + rx)) { rx += dx; ry += dy; steps++; }
+							if (rx < 0 || ry < 0 || rx >= w || ry >= h) return false;
+							const r = ry * w + rx;
+							if (src[r * 4 + 3] === 0 || toneDiff(src, p, r) <= thr) return false;
+							return onBright ? lum(src, r) < lum(src, p) : lum(src, r) > lum(src, p);
+						}
 						return onBright ? lum(src, q) < lum(src, p) : lum(src, q) > lum(src, p);
 					};
 					for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
@@ -777,9 +791,10 @@
 							}
 						}
 						if (best === Infinity) continue;
-						if (hitH && hitV && !R.corner) continue;
+						// Full line: no gaps and no left-out corners, all along the edge
+						if (hitH && hitV && !R.corner && !opt.full) continue;
 						// gaps along the edge, in runs of about gapLen
-						if (R.gapRate > 0) {
+						if (R.gapRate > 0 && !opt.full) {
 							const along = hitV || !hitH ? x : y, sideways = hitV || !hitH ? y : x;
 							const cell = Math.floor((along + seed % gapLen) / gapLen);
 							if (hash(cell, Math.floor(sideways / 4)) < R.gapRate) continue;
@@ -797,7 +812,8 @@
 			const offset = Math.max(0, Math.min(16, Math.round(Number(opt.offset) || 0)));
 			const onBright = opt.side === 'bright';
 			const span = P.rows * thickness;
-			const reach = offset + span;
+			const grow = Math.max(0, opt.grow | 0);
+			const reach = offset + span * (1 + grow);
 			const phase = (s.seed | 0);
 			const axes = [];
 			if (s.horizontal) axes.push([0, 1]);
@@ -826,7 +842,8 @@
 							for (const edge of order) {
 								// only edges where this pixel is on the chosen side
 								if (edge.bright !== onBright) continue;
-								paint = lineAt(u, edge.d - offset);
+								// going over it again stacks the line a step further out each time
+								for (let k = 0; k <= grow && !paint; k++) paint = lineAt(u, edge.d - offset - k * span);
 								break;
 							}
 							if (paint) break;
@@ -1555,7 +1572,7 @@
 			if (key === 'side') opt.side = value === 'bright' ? 'bright' : 'dark';
 			else if (key === 'colour') opt.colour = ['brush', 'preset', 'auto'].includes(value) ? value : 'auto';
 			else if (key === 'style') opt.style = value === 'line' ? 'line' : 'auto';
-			else if (key === 'flip' || key === 'shuffle') opt[key] = !!value;
+			else if (key === 'flip' || key === 'shuffle' || key === 'full') opt[key] = !!value;
 			else {
 				const max = key === 'offset' ? 16 : 8, min = key === 'offset' ? 0 : 1;
 				const v = Math.round(Number(value));
@@ -1640,7 +1657,6 @@
 				const P = selectedPreset(mode);
 				const opt = presetOptions(mode, P ? name : '');
 				cache.lineArgs = [P, opt, lineColour(P, opt, color)];
-				cache.line = lineLayer(cache.source, settings, P, opt, cache.lineArgs[2]);
 			}
 		}
 
@@ -1986,15 +2002,31 @@
 			if (x < 0 || y < 0 || x >= cache.w || y >= cache.h) return px;
 			if (activeMode === 'noise') return noisePixel(x, y, px, alpha, opts);
 			if (activeMode === 'edge') return edgePixel(x, y, px, alpha, opts);
+			// going back over a spot in the same stroke moves the line a step further out
+			const i = y * cache.w + x;
+			if (isNewPass(i) && settings.line_grow === 'hold') {
+				cache.passes[i] = Math.min(Math.max(0, settings.max_growth | 0), cache.passes[i] + 1);
+			}
+			const level = cache.passes[i];
 			// on the surface, edges across cubes count, and the texture around a face's area doesn't
 			const sp = settings.edge_across ? surfacePixel(x, y) : null;
 			if (sp) {
-				if (!sp.surface.line) sp.surface.line = lineLayer(sp.surface.source, settings, ...cache.lineArgs);
-				const layer = sp.surface.line;
+				const layer = lineLevel(sp.surface, level);
 				layer.ensure(sp.cx, sp.cy, sp.cx, sp.cy);
 				return blendFrom(layer.data, (sp.cy * layer.w + sp.cx) * 4, px, alpha, opts);
 			}
-			return blendTowards(cache.line, x, y, px, alpha, opts);
+			return blendTowards(lineLevel(cache, level), x, y, px, alpha, opts);
+		}
+
+		/** The line brush's result on the texture or a surface, grown `level` extra steps. */
+		function lineLevel(holder, level) {
+			if (!holder.lineLevels) holder.lineLevels = [];
+			if (!holder.lineLevels[level]) {
+				const [P, opt, colour] = cache.lineArgs;
+				holder.lineLevels[level] = lineLayer(holder.source, settings, P,
+					Object.assign({}, opt, { grow: level, growStrokes: settings.line_grow === 'stroke' }), colour);
+			}
+			return holder.lineLevels[level];
 		}
 
 		function setMode(mode) {
@@ -2102,6 +2134,7 @@
 				vue.paint_across = !!settings.paint_across;
 				vue.keep_holes = !!settings.keep_holes;
 				vue.edge_across = !!settings.edge_across;
+				vue.line_grow = settings.line_grow || 'stroke';
 				vue.noise = {
 					density: settings.noise_density, falloff: settings.noise_falloff,
 					grain: settings.noise_grain, seed: settings.noise_seed
@@ -2695,6 +2728,7 @@
 							paint_across: !!settings.paint_across,
 							keep_holes: !!settings.keep_holes,
 							edge_across: !!settings.edge_across,
+							line_grow: settings.line_grow || 'stroke',
 							grid: { size: '16', follow: true, show: true, show_here: false, edge_on_grid: false, edge_line_place: 'center' }
 						};
 					},
@@ -2733,6 +2767,10 @@
 						setOption(key, value) { setPresetOption(this.mode, this.selected, key, value); },
 						setGrid(key, value) { setGridSetting(key, value); },
 						setPaint(key, value) { setPaintSetting(key, value); },
+						setLineGrow(value) {
+							settings.line_grow = ['stroke', 'hold', 'off'].includes(value) ? value : 'stroke';
+							saveSettings(); clearCache(); refreshPanel();
+						},
 						setGrowMode(value) {
 							settings.grow_mode = value;
 							saveSettings();
@@ -2821,6 +2859,14 @@
 										<option value="inner">Inner edge</option>
 									</select>
 								</div>
+								<div class="edge_noise_slider" v-if="is_line" title="Going over a line again moves it a step further out from the edge, so you can fill an area up row by row. Each stroke: every new stroke over the line adds a row. While holding: going back and forth in one stroke adds rows, up to Max growth in the settings.">
+									<span>Going over again</span>
+									<select :value="line_grow" @change="setLineGrow($event.target.value)">
+										<option value="stroke">adds a row each stroke</option>
+										<option value="hold">adds rows while holding</option>
+										<option value="off">changes nothing</option>
+									</select>
+								</div>
 								<div class="edge_noise_slider" v-if="mode === 'edge' || is_line" title="Work on the surface as the model shows it: the faces of neighbouring cubes that lie in the same plane side by side, so edges that carry on over a seam between cubes, or run along one, count too, and the texture just outside a face's area never looks like an edge.">
 									<input type="checkbox" :checked="edge_across" @change="setPaint('edge_across', $event.target.checked)">
 									<span>Find edges across cubes</span>
@@ -2865,6 +2911,10 @@
 												<option value="auto">Outline the edge</option>
 												<option value="line">Line shape</option>
 											</select>
+										</div>
+										<div class="edge_noise_slider" v-if="preset_three_tone && (options.style || 'auto') !== 'line'" title="Outline the whole edge without gaps, corners included. Depth and colour still come from the preset.">
+											<span>Full line</span>
+											<input type="checkbox" :checked="!!options.full" @change="setOption('full', $event.target.checked)">
 										</div>
 										<div class="edge_noise_slider" v-if="selected" title="Paint the line in the brush colour, or in the colour of the line in the preset. Auto uses the preset's colour for presets drawn as a whole edge (three tones, like light stone, dark stone and the highlight between them).">
 											<span>Colour</span>
@@ -6169,7 +6219,7 @@
 		author: 'Shapescape',
 		description: 'Brushes for pixel art edges, highlights, shadows, noise and block cells, a colour reference panel, and a tool to add and cut out cubes on the block grid.',
 		icon: 'garage',
-		version: '1.18.0',
+		version: '1.19.0',
 		min_version: '5.0.0',
 		variant: 'both',
 		onload() {
