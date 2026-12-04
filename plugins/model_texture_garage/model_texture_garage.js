@@ -5431,7 +5431,7 @@
 			for (const m of changeMeshes) { if (m.parent) m.parent.remove(m); m.geometry.dispose(); }
 			changeMeshes.length = 0;
 			const s = session;
-			if (!s || !s.result || Project !== s.preview || s.uvOnly || s.simplify || bpSettings.show_changes === false) return;
+			if (!s || !s.result || Project !== s.preview || s.uvOnly || s.simplify || bpSettings.show_changes !== true) return;
 			const byId = {};
 			for (const el of s.snapshot.elements || []) byId[el.uuid] = el;
 			const parentOf = {};
@@ -5590,6 +5590,10 @@
 									<div v-if="report.duplicates"><span>Duplicate cubes</span><b>{{ report.duplicates }}</b></div>
 								</div>
 								<div class="bp_warning" v-for="w in report.warnings">{{ w }}</div>
+								<div class="bp_row" v-if="!uv_only && !simplify" title="Outline every ADD (green), CUTOUT (red) and HOLLOW (blue) cube BlockPatcher applied, in this preview">
+									<input type="checkbox" :checked="settings.show_changes === true" @change="setShowChanges($event.target.checked)">
+									<span>Show outlines of what changed</span>
+								</div>
 
 								<template v-if="!uv_only">
 								<label>Fix what went wrong</label>
@@ -5636,7 +5640,6 @@
 									</select>
 								</div>
 								<div class="bp_row"><span>Padding</span><input type="number" min="0" max="8" :value="settings.padding" @change="set('padding', Number($event.target.value))"><span class="bp_subtle">px between faces</span></div>
-								<div class="bp_row" v-if="!uv_only && !simplify" title="Outline every ADD, CUTOUT and HOLLOW cube BlockPatcher applied, in its colour"><input type="checkbox" :checked="settings.show_changes !== false" @change="setShowChanges($event.target.checked)"><span>Show what changed</span></div>
 								<div class="bp_row"><input type="checkbox" :checked="uv_only ? settings.uv_cull : settings.cull_hidden" @change="set('cull_hidden', $event.target.checked)"><span>Drop faces nobody can see</span></div>
 								<div class="bp_row" v-if="!uv_only && !simplify"><input type="checkbox" :checked="settings.retexture_add" @change="set('retexture_add', $event.target.checked)"><span>Paint ADD cubes like what they attach to</span></div>
 							</template>
@@ -5765,7 +5768,7 @@
 		author: 'Shapescape',
 		description: 'Brushes for pixel art edges, highlights, shadows, noise and block cells, a colour reference panel, and a tool to add and cut out cubes on the block grid.',
 		icon: 'garage',
-		version: '1.15.0',
+		version: '1.15.1',
 		min_version: '5.0.0',
 		variant: 'both',
 		onload() {

@@ -280,7 +280,7 @@ Cubes in a rotated bone, or rotated themselves, only work with cubes turned the 
 
 ### Fixing what went wrong
 
-- Every `ADD`, `CUTOUT` and `HOLLOW` cube BlockPatcher applied is outlined in its colour (green, red, blue), so you can see what changed. `Show what changed` turns this off.
+- `Show outlines of what changed`, under the summary at the top of the panel (off by default): outlines every `ADD`, `CUTOUT` and `HOLLOW` cube BlockPatcher applied in the preview, in its colour (green, red, blue).
 - Pick the `BlockPatcher Marker` (the button in the panel, or the toolbox) and click parts of the preview that came out wrong. They get a red dotted grid. Click again to unmark.
 - Deleting a part of the preview that BlockPatcher changed marks it too: the delete is undone and the part gets the red grid.
 - `Confirm` puts the marked parts back the way they were before BlockPatcher, then applies the rest. The button shows how many parts it restores. The `ADD`, `CUTOUT` or `HOLLOW` cubes that made a marked part are removed from the model, so there is no placeholder left to delete, and the cubes they touched are kept unchanged. A part an original cube was split into is restored with that whole cube, which undoes every patch that changed that cube.
