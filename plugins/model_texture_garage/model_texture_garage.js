@@ -3058,6 +3058,14 @@
 			.edge_noise_slider input[type=number] { width: 90px; }
 			.edge_noise_slider select { flex: 1; }
 			.edge_noise_value { width: 40px; text-align: right; color: var(--color-subtle_text); }
+			/* every panel of the plugin scrolls when it holds more than fits (Blockbench clips panel content) */
+			.panel_vue_wrapper.edge_noise_panel, .panel_vue_wrapper.edge_noise_ref, .panel_vue_wrapper.bgc_panel, .panel_vue_wrapper.bp_panel {
+				overflow-y: auto !important; overflow-x: hidden !important; min-height: 0;
+			}
+			/* ... and nothing in them gets squashed to fit (the preset list used to end up 0 px tall) */
+			.panel_vue_wrapper.edge_noise_panel > *, .panel_vue_wrapper.edge_noise_ref > *, .panel_vue_wrapper.bgc_panel > *, .panel_vue_wrapper.bp_panel > * {
+				flex-shrink: 0;
+			}
 			.edge_noise_swatch { width: 16px; height: 16px; border-radius: 3px; border: 1px solid var(--color-border); flex: none; }
 		`;
 		let styleNode;
@@ -6219,7 +6227,7 @@
 		author: 'Shapescape',
 		description: 'Brushes for pixel art edges, highlights, shadows, noise and block cells, a colour reference panel, and a tool to add and cut out cubes on the block grid.',
 		icon: 'garage',
-		version: '1.19.0',
+		version: '1.19.1',
 		min_version: '5.0.0',
 		variant: 'both',
 		onload() {
