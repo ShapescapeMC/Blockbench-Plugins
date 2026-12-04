@@ -2793,6 +2793,8 @@
 									<span>Block size</span>
 									<select :value="grid.size" @change="setGrid('grid_size', $event.target.value)">
 										<option value="auto">Auto (from the model)</option>
+										<option value="2">2 px</option>
+										<option value="4">4 px</option>
 										<option value="8">8 px</option>
 										<option value="16">16 px</option>
 										<option value="32">32 px</option>
@@ -2996,6 +2998,8 @@
 									<span>Block size</span>
 									<select :value="grid.size" @change="setGrid('grid_size', $event.target.value)">
 										<option value="auto">Auto (from the model)</option>
+										<option value="2">2 px</option>
+										<option value="4">4 px</option>
 										<option value="8">8 px</option>
 										<option value="16">16 px</option>
 										<option value="32">32 px</option>
@@ -6227,7 +6231,7 @@
 		author: 'Shapescape',
 		description: 'Brushes for pixel art edges, highlights, shadows, noise and block cells, a colour reference panel, and a tool to add and cut out cubes on the block grid.',
 		icon: 'garage',
-		version: '1.19.1',
+		version: '1.20.0',
 		min_version: '5.0.0',
 		variant: 'both',
 		onload() {
