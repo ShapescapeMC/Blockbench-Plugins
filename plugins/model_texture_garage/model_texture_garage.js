@@ -2773,6 +2773,7 @@
 			try { toolbar.add(item); } catch (e) {}
 		}
 		function createPaintToggles() {
+			if (typeof Toggle === 'undefined') return; // the switches still work from the Texture Garage panel
 			acrossToggle = new Toggle('mtg_paint_across_cubes', {
 				name: 'Paint Across Cubes',
 				description: 'Brush strokes carry on over every cube they pass, with no gaps at the seams, whatever the Brush Lock Mode',
