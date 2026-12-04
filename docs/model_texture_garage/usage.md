@@ -173,6 +173,15 @@ The `Horizontal edges`, `Vertical edges` and `Edge threshold` settings apply to 
 
 `Find edges across cubes` (Edge Noise Brush panel, on by default): the faces of neighbouring cubes that lie in the same plane and face the same way are treated as one surface, laid out as the model shows them. Edges that carry on from one cube into the next, or run exactly along the seam between two cubes (a light cube on top of a dark one), are found and broken up like edges inside one face. Faces only join up when they are at the same pixel size and turned the same way; a face on its own, or a plane larger than 4096 pixels, works on the texture as before.
 
+
+### Line colour
+
+A line preset can be drawn in two ways:
+
+- **A line over a plain background** (two tones): only the line's shape counts, and the brush paints it in the brush colour.
+- **A whole edge with the line on it** (three tones, such as light stone, dark stone and a white highlight between them): the brush takes the brightest tone as the line for highlights, the darkest for shadows, and remembers its colour.
+
+`Colour` in the preset's options picks what the line is painted in: `Preset colour`, `Brush colour`, or `Auto` (the default: the preset's colour for presets drawn as a whole edge, the brush colour otherwise). The swatch next to it shows the preset's line colour.
 ## Painting across cubes
 
 Two switches in the Brush tool bar (and at the top of the Texture Garage panel) work for every brush: the normal brush, the eraser and the brush modes of this plugin.

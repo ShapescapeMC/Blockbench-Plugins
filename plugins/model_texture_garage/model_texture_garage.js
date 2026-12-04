@@ -480,10 +480,56 @@
 			return mask;
 		}
 
-		function parseLinePreset(data, w, h) {
+		/**
+		 * A preset drawn as a whole edge, with the line on it: three tones, such
+		 * as light stone, dark stone and a white highlight between them. Then the
+		 * line is the brightest tone (highlights) or the darkest (shadows), as long
+		 * as it is the smaller part of the picture. Returns { mask, color } or null
+		 * when the picture isn't like that.
+		 */
+		function threeToneLine(data, w, h, kind) {
 			const n = w * h;
-			let line = foregroundMask(data, w, h);
+			let c = [Infinity, 0, -Infinity];
+			for (let i = 0; i < n; i++) { const l = lumAt(data, i); c[0] = Math.min(c[0], l); c[2] = Math.max(c[2], l); }
+			if (!(c[2] - c[0] > 30)) return null;
+			c[1] = (c[0] + c[2]) / 2;
+			const group = new Uint8Array(n);
+			for (let iter = 0; iter < 12; iter++) {
+				const sum = [0, 0, 0], cnt = [0, 0, 0];
+				for (let i = 0; i < n; i++) {
+					const l = lumAt(data, i);
+					let g = 0, best = Math.abs(l - c[0]);
+					for (let k = 1; k < 3; k++) { const d = Math.abs(l - c[k]); if (d < best) { best = d; g = k; } }
+					group[i] = g; sum[g] += l; cnt[g]++;
+				}
+				if (!cnt[0] || !cnt[1] || !cnt[2]) return null;
+				c = c.map((v, k) => sum[k] / cnt[k]);
+			}
+			if (c[1] - c[0] < 12 || c[2] - c[1] < 12) return null;
+			const want = kind === 'shadow' ? 0 : 2;
+			let count = 0;
+			for (let i = 0; i < n; i++) if (group[i] === want) count++;
+			if (count > n * 0.4) return null;
+			const mask = new Uint8Array(n), col = [0, 0, 0];
+			for (let i = 0; i < n; i++) if (group[i] === want) {
+				mask[i] = 1; col[0] += data[i * 4]; col[1] += data[i * 4 + 1]; col[2] += data[i * 4 + 2];
+			}
+			return { mask, color: col.map(v => Math.round(v / count)) };
+		}
+
+		function parseLinePreset(data, w, h, kind) {
+			const n = w * h;
+			let line = null, color = null, threeTone = false;
+			const hasHoles = (() => { for (let i = 0; i < n; i++) if (data[i * 4 + 3] < 128) return true; return false; })();
+			const tt = !hasHoles && (kind === 'highlight' || kind === 'shadow') ? threeToneLine(data, w, h, kind) : null;
+			if (tt) { line = tt.mask; color = tt.color; threeTone = true; }
+			else line = foregroundMask(data, w, h);
 			if (!line) throw 'The image needs a line drawn over a plain background.';
+			if (!color) {
+				const col = [0, 0, 0]; let cnt = 0;
+				for (let i = 0; i < n; i++) if (line[i]) { col[0] += data[i * 4]; col[1] += data[i * 4 + 1]; col[2] += data[i * 4 + 2]; cnt++; }
+				color = cnt ? col.map(v => Math.round(v / cnt)) : null;
+			}
 
 			let minX = w, maxX = -1, minY = h, maxY = -1;
 			for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
@@ -501,7 +547,7 @@
 			const rows = bottom - top + 1;
 			const bits = new Uint8Array(W * rows);
 			for (let y = 0; y < rows; y++) for (let x = 0; x < W; x++) bits[y * W + x] = line[(y + top) * W + x];
-			return { period: W, rows, bits };
+			return { period: W, rows, bits, color, threeTone };
 		}
 
 		// Thickest line the highlight and shadow brushes look through to find the edge behind it.
@@ -1007,8 +1053,8 @@
 		};
 		const OPTION_DEFAULTS = {
 			edge: { depth: 1, length: 1 },
-			highlight: { thickness: 1, length: 1, offset: 0, side: 'bright', flip: false },
-			shadow: { thickness: 1, length: 1, offset: 0, side: 'dark', flip: false },
+			highlight: { thickness: 1, length: 1, offset: 0, side: 'bright', flip: false, colour: 'auto' },
+			shadow: { thickness: 1, length: 1, offset: 0, side: 'dark', flip: false, colour: 'auto' },
 			noise: { scale: 1, shuffle: true }
 		};
 
@@ -1134,7 +1180,7 @@
 			try {
 				const img = await loadImageData(url);
 				const parse = kind === 'edge' ? parsePreset : kind === 'noise' ? parseNoisePreset : parseLinePreset;
-				preset.parsed = parse(img.data, img.width, img.height);
+				preset.parsed = parse(img.data, img.width, img.height, kind);
 			} catch (e) {
 				preset.error = String(e);
 			}
@@ -1340,6 +1386,17 @@
 		}
 
 		/** Options for a preset ('' = the built-in one), filled in with defaults. */
+		/**
+		 * The colour a line brush paints: the preset's own line colour when its
+		 * Colour option says so ("auto": for presets drawn as a whole edge with
+		 * three tones), otherwise the brush colour.
+		 */
+		function lineColour(P, opt, brush) {
+			const mode = opt && opt.colour || 'auto';
+			const usePreset = P && P.color && (mode === 'preset' || (mode === 'auto' && P.threeTone));
+			return usePreset ? P.color.slice() : brush;
+		}
+
 		function presetOptions(kind, name) {
 			const stored = settings.preset_options[kind + '/' + (name || '')] || {};
 			return Object.assign({}, OPTION_DEFAULTS[kind], stored);
@@ -1349,6 +1406,7 @@
 			const id = kind + '/' + (name || '');
 			const opt = Object.assign({}, settings.preset_options[id] || {});
 			if (key === 'side') opt.side = value === 'bright' ? 'bright' : 'dark';
+			else if (key === 'colour') opt.colour = ['brush', 'preset', 'auto'].includes(value) ? value : 'auto';
 			else if (key === 'flip' || key === 'shuffle') opt[key] = !!value;
 			else {
 				const max = key === 'offset' ? 16 : 8, min = key === 'offset' ? 0 : 1;
@@ -1432,7 +1490,8 @@
 				cache.levels = { both: [cache.source], h: [cache.source], v: [cache.source] };
 			} else {
 				const P = selectedPreset(mode);
-				cache.line = lineLayer(cache.source, settings, P, presetOptions(mode, P ? name : ''), color);
+				const opt = presetOptions(mode, P ? name : '');
+				cache.line = lineLayer(cache.source, settings, P, opt, lineColour(P, opt, color));
 			}
 		}
 
@@ -1830,7 +1889,7 @@
 				const target = settings.grow_mode === 'both' ? null : [150, 150, 150];
 				return imageToUrl(processImage(d, w, h, settings, target, P, 1, opt), w, h);
 			}
-			const col = getBrushColor(null) || (kind === 'highlight' ? [230, 230, 230] : [20, 20, 20]);
+			const col = lineColour(P, opt, getBrushColor(null) || (kind === 'highlight' ? [230, 230, 230] : [20, 20, 20]));
 			return imageToUrl(processLines(d, w, h, settings, P, opt, col), w, h);
 		}
 
@@ -1870,7 +1929,7 @@
 				return imageToUrl(processImage(data, w, h, settings, settings.grow_mode === 'both' ? null : color, P, 1, opt), w, h);
 			}
 			if (!color) return '';
-			return imageToUrl(processLines(data, w, h, settings, P, opt, color), w, h);
+			return imageToUrl(processLines(data, w, h, settings, P, opt, lineColour(P, opt, color)), w, h);
 		}
 
 		let refreshTimer = null;
@@ -1903,7 +1962,11 @@
 					const p = presets[kind].find(p => p.name === name);
 					vue.builtin = KINDS[kind].builtin;
 					vue.builtin_icon = KINDS[kind].builtin_icon;
-					vue.presets = presets[kind].map(p => ({ name: p.name, url: p.url, error: p.error }));
+					vue.presets = presets[kind].map(p => ({
+						name: p.name, url: p.url, error: p.error,
+						color: p.parsed && p.parsed.color ? 'rgb(' + p.parsed.color.join(',') + ')' : '',
+						threeTone: !!(p.parsed && p.parsed.threeTone)
+					}));
 					// presets grouped by folder: loose ones first, then each folder, empty ones too
 					const groups = [{ folder: '', items: [] }];
 					for (const f of presetFolders[kind]) groups.push({ folder: f, items: [] });
@@ -2484,6 +2547,8 @@
 							return p ? p.error : '';
 						},
 						is_line() { return this.mode === 'highlight' || this.mode === 'shadow'; },
+						preset_color() { const p = this.is_line && this.presets.find(p => p.name === this.selected); return p ? p.color : ''; },
+						preset_three_tone() { const p = this.presets.find(p => p.name === this.selected); return !!(p && p.threeTone); },
 						show_options() { return this.is_line || ((this.mode === 'edge' || this.mode === 'noise') && !!this.selected); }
 					},
 					methods: {
@@ -2637,6 +2702,15 @@
 											<input type="range" min="1" max="8" :value="options.thickness" @change="setOption('thickness', $event.target.value)">
 											<span class="edge_noise_value">×{{ options.thickness }}</span>
 										</div>
+										<div class="edge_noise_slider" v-if="selected" title="Paint the line in the brush colour, or in the colour of the line in the preset. Auto uses the preset's colour for presets drawn as a whole edge (three tones, like light stone, dark stone and the highlight between them).">
+											<span>Colour</span>
+											<select :value="options.colour || 'auto'" @change="setOption('colour', $event.target.value)">
+												<option value="auto">Auto{{ preset_color ? (preset_three_tone ? ' (preset colour)' : ' (brush colour)') : '' }}</option>
+												<option value="preset">Preset colour</option>
+												<option value="brush">Brush colour</option>
+											</select>
+											<span class="edge_noise_swatch" v-if="preset_color" :style="{ background: preset_color }" title="The preset's line colour"></span>
+										</div>
 										<div class="edge_noise_slider" title="How many pixels between the edge and the line.">
 											<span>Distance</span>
 											<input type="range" min="0" max="16" :value="options.offset" @change="setOption('offset', $event.target.value)">
@@ -2770,6 +2844,7 @@
 			.edge_noise_slider input[type=number] { width: 90px; }
 			.edge_noise_slider select { flex: 1; }
 			.edge_noise_value { width: 40px; text-align: right; color: var(--color-subtle_text); }
+			.edge_noise_swatch { width: 16px; height: 16px; border-radius: 3px; border: 1px solid var(--color-border); flex: none; }
 		`;
 		let styleNode;
 
@@ -5930,7 +6005,7 @@
 		author: 'Shapescape',
 		description: 'Brushes for pixel art edges, highlights, shadows, noise and block cells, a colour reference panel, and a tool to add and cut out cubes on the block grid.',
 		icon: 'garage',
-		version: '1.16.0',
+		version: '1.17.0',
 		min_version: '5.0.0',
 		variant: 'both',
 		onload() {
