@@ -514,7 +514,88 @@
 			for (let i = 0; i < n; i++) if (group[i] === want) {
 				mask[i] = 1; col[0] += data[i * 4]; col[1] += data[i * 4 + 1]; col[2] += data[i * 4 + 2];
 			}
-			return { mask, color: col.map(v => Math.round(v / count)) };
+			return { mask, group, want, color: col.map(v => Math.round(v / count)) };
+		}
+
+		/**
+		 * What a preset drawn as a whole edge says about the outline along it:
+		 * the line sits in one tone (the brighter one for highlights, the darker
+		 * for shadows) where it touches the other. Learns how deep it goes, whether
+		 * inner corners (the other tone on two sides) get it, and how often and how
+		 * long the gaps along the edge are.
+		 */
+		function learnOutline(tt, w, h, kind) {
+			const { group, want } = tt;
+			const n = w * h;
+			// the tone each pixel had under the line: the line sits in the side tone
+			const sideTone = kind === 'shadow' ? 0 : 1, otherTone = kind === 'shadow' ? 1 : 0;
+			const tone = new Int8Array(n);
+			for (let i = 0; i < n; i++) {
+				const g = group[i];
+				if (g === want) { tone[i] = 1; continue; }
+				// remaining two groups: the darker of them is the dark tone
+				const darker = want === 2 ? 0 : 1;
+				tone[i] = g === darker ? 0 : 1;
+			}
+			const isSide = i => (kind === 'shadow' ? tone[i] === 0 || group[i] === want : tone[i] === 1);
+			const isOther = i => !isSide(i);
+			const DIRS4 = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+			// distance from every side-tone pixel to the other tone, in steps along the axes
+			const dist = new Int16Array(n).fill(-1);
+			let queue = [];
+			for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+				const i = y * w + x;
+				if (!isSide(i)) continue;
+				for (const [dx, dy] of DIRS4) {
+					const qx = x + dx, qy = y + dy;
+					if (qx < 0 || qy < 0 || qx >= w || qy >= h) continue;
+					if (isOther(qy * w + qx)) { dist[i] = 1; queue.push(i); break; }
+				}
+			}
+			for (let d = 1; d < 8 && queue.length; d++) {
+				const next = [];
+				for (const i of queue) {
+					const x = i % w, y = (i / w) | 0;
+					for (const [dx, dy] of DIRS4) {
+						const qx = x + dx, qy = y + dy;
+						if (qx < 0 || qy < 0 || qx >= w || qy >= h) continue;
+						const q = qy * w + qx;
+						if (dist[q] !== -1 || !isSide(q)) continue;
+						dist[q] = d + 1; next.push(q);
+					}
+				}
+				queue = next;
+			}
+			let depth = 1;
+			for (let i = 0; i < n; i++) if (group[i] === want && dist[i] > depth) depth = dist[i];
+			depth = Math.min(4, depth);
+			// inner corners: the other tone on two perpendicular sides
+			let corners = 0, cornersLit = 0, straight = 0, straightLit = 0;
+			const runs = [];
+			const cornerAt = (x, y) => {
+				const o = (dx, dy) => { const qx = x + dx, qy = y + dy; return qx >= 0 && qy >= 0 && qx < w && qy < h && isOther(qy * w + qx); };
+				return (o(1, 0) || o(-1, 0)) && (o(0, 1) || o(0, -1));
+			};
+			for (let y = 0; y < h; y++) {
+				let run = 0;
+				for (let x = 0; x < w; x++) {
+					const i = y * w + x;
+					const lit = group[i] === want;
+					if (dist[i] === 1 && cornerAt(x, y)) { corners++; if (lit) cornersLit++; }
+					else if (dist[i] >= 1 && dist[i] <= depth && x > 0 && x < w - 1) {
+						straight++;
+						if (lit) { straightLit++; if (run) runs.push(run); run = 0; }
+						else run++;
+						continue;
+					}
+					if (run) runs.push(run);
+					run = 0;
+				}
+				if (run) runs.push(run);
+			}
+			const gapRate = straight ? Math.max(0, Math.min(0.9, 1 - straightLit / straight)) : 0;
+			const gapLen = runs.length ? Math.max(1, Math.round(runs.reduce((a, b) => a + b, 0) / runs.length)) : 1;
+			return { depth, corner: corners ? cornersLit * 2 >= corners : true, gapRate, gapLen };
 		}
 
 		function parseLinePreset(data, w, h, kind) {
@@ -522,7 +603,8 @@
 			let line = null, color = null, threeTone = false;
 			const hasHoles = (() => { for (let i = 0; i < n; i++) if (data[i * 4 + 3] < 128) return true; return false; })();
 			const tt = !hasHoles && (kind === 'highlight' || kind === 'shadow') ? threeToneLine(data, w, h, kind) : null;
-			if (tt) { line = tt.mask; color = tt.color; threeTone = true; }
+			let outline = null;
+			if (tt) { line = tt.mask; color = tt.color; threeTone = true; outline = learnOutline(tt, w, h, kind); }
 			else line = foregroundMask(data, w, h);
 			if (!line) throw 'The image needs a line drawn over a plain background.';
 			if (!color) {
@@ -547,7 +629,7 @@
 			const rows = bottom - top + 1;
 			const bits = new Uint8Array(W * rows);
 			for (let y = 0; y < rows; y++) for (let x = 0; x < W; x++) bits[y * W + x] = line[(y + top) * W + x];
-			return { period: W, rows, bits, color, threeTone };
+			return { period: W, rows, bits, color, threeTone, outline };
 		}
 
 		// Thickest line the highlight and shadow brushes look through to find the edge behind it.
@@ -644,7 +726,72 @@
 		 * opt: { thickness, length, offset, side, flip }.
 		 * Works on horizontal and vertical edges in one go, reading only the input.
 		 */
+		/**
+		 * Outline brushes, from presets drawn as a whole edge: every pixel on the
+		 * chosen side that touches the other side of an edge (up to the learned
+		 * depth, times Thickness) gets the line colour, so the line follows each
+		 * step of the edge the way the preset shows it. Inner corners and gaps
+		 * along the edge follow what the preset does there; Length stretches the
+		 * gaps.
+		 */
+		function outlinePass(s, P, opt, color) {
+			const thr = s.threshold;
+			const R = P.outline;
+			const depth = Math.max(1, Math.min(16, R.depth * scaleOf(opt.thickness)));
+			const gapLen = Math.max(1, Math.round(R.gapLen * scaleOf(opt.length)));
+			const onBright = opt.side !== 'dark';
+			const seed = (s.seed | 0) * 7919 + 17;
+			const hash = (a, b) => {
+				let h = Math.imul(a, 374761393) ^ Math.imul(b, 668265263) ^ seed;
+				h = Math.imul(h ^ (h >>> 13), 1274126177);
+				return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+			};
+			const lum = (d, i) => 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2];
+			return {
+				reach: depth + 1,
+				run(src, out, w, h, x0, y0, x1, y1) {
+					const [cr, cg, cb] = color;
+					// is q on the other side of an edge from p?
+					const across = (p, q) => {
+						if (src[q * 4 + 3] === 0 || toneDiff(src, p, q) <= thr) return false;
+						// a line painted earlier, in this colour, is no edge to outline
+						if (src[q * 4] === cr && src[q * 4 + 1] === cg && src[q * 4 + 2] === cb) return false;
+						return onBright ? lum(src, q) < lum(src, p) : lum(src, q) > lum(src, p);
+					};
+					for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+						const i = y * w + x;
+						if (src[i * 4 + 3] === 0) continue;
+						let hitH = false, hitV = false, best = Infinity;
+						for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+							for (let k = 1; k <= depth; k++) {
+								const qx = x + dx * k, qy = y + dy * k;
+								if (qx < 0 || qy < 0 || qx >= w || qy >= h) break;
+								const q = qy * w + qx;
+								if (across(k === 1 ? i : (qy - dy) * w + (qx - dx), q)) {
+									if (k < best) best = k;
+									if (k === 1) { if (dx) hitH = true; else hitV = true; }
+									break;
+								}
+								// stay on this side: stop at any other edge on the way
+								if (toneDiff(src, i, q) > thr) break;
+							}
+						}
+						if (best === Infinity) continue;
+						if (hitH && hitV && !R.corner) continue;
+						// gaps along the edge, in runs of about gapLen
+						if (R.gapRate > 0) {
+							const along = hitV || !hitH ? x : y, sideways = hitV || !hitH ? y : x;
+							const cell = Math.floor((along + seed % gapLen) / gapLen);
+							if (hash(cell, Math.floor(sideways / 4)) < R.gapRate) continue;
+						}
+						out[i * 4] = cr; out[i * 4 + 1] = cg; out[i * 4 + 2] = cb; out[i * 4 + 3] = 255;
+					}
+				}
+			};
+		}
+
 		function linePass(s, P, opt, color) {
+			if (P && P.outline && (opt.style || 'auto') !== 'line') return outlinePass(s, P, opt, color);
 			const thr = s.threshold;
 			const thickness = scaleOf(opt.thickness), length = scaleOf(opt.length);
 			const offset = Math.max(0, Math.min(16, Math.round(Number(opt.offset) || 0)));
@@ -1407,6 +1554,7 @@
 			const opt = Object.assign({}, settings.preset_options[id] || {});
 			if (key === 'side') opt.side = value === 'bright' ? 'bright' : 'dark';
 			else if (key === 'colour') opt.colour = ['brush', 'preset', 'auto'].includes(value) ? value : 'auto';
+			else if (key === 'style') opt.style = value === 'line' ? 'line' : 'auto';
 			else if (key === 'flip' || key === 'shuffle') opt[key] = !!value;
 			else {
 				const max = key === 'offset' ? 16 : 8, min = key === 'offset' ? 0 : 1;
@@ -1491,7 +1639,8 @@
 			} else {
 				const P = selectedPreset(mode);
 				const opt = presetOptions(mode, P ? name : '');
-				cache.line = lineLayer(cache.source, settings, P, opt, lineColour(P, opt, color));
+				cache.lineArgs = [P, opt, lineColour(P, opt, color)];
+				cache.line = lineLayer(cache.source, settings, P, opt, cache.lineArgs[2]);
 			}
 		}
 
@@ -1642,7 +1791,7 @@
 		/** The surface of one plane: its faces' pixels side by side. */
 		function buildSurface(index, planeKey) {
 			const faces = index.planes.get(planeKey);
-			if (!faces || faces.length < 2) return null; // a face on its own: the texture says it all
+			if (!faces || !faces.length) return null;
 			const dU = faces[0].densU, dV = faces[0].densV;
 			let uMin = Infinity, vMin = Infinity, uMax = -Infinity, vMax = -Infinity;
 			for (const f of faces) { uMin = Math.min(uMin, f.u0); vMin = Math.min(vMin, f.v0); uMax = Math.max(uMax, f.u0 + f.eu); vMax = Math.max(vMax, f.v0 + f.ev); }
@@ -1837,6 +1986,14 @@
 			if (x < 0 || y < 0 || x >= cache.w || y >= cache.h) return px;
 			if (activeMode === 'noise') return noisePixel(x, y, px, alpha, opts);
 			if (activeMode === 'edge') return edgePixel(x, y, px, alpha, opts);
+			// on the surface, edges across cubes count, and the texture around a face's area doesn't
+			const sp = settings.edge_across ? surfacePixel(x, y) : null;
+			if (sp) {
+				if (!sp.surface.line) sp.surface.line = lineLayer(sp.surface.source, settings, ...cache.lineArgs);
+				const layer = sp.surface.line;
+				layer.ensure(sp.cx, sp.cy, sp.cx, sp.cy);
+				return blendFrom(layer.data, (sp.cy * layer.w + sp.cx) * 4, px, alpha, opts);
+			}
 			return blendTowards(cache.line, x, y, px, alpha, opts);
 		}
 
@@ -2664,7 +2821,7 @@
 										<option value="inner">Inner edge</option>
 									</select>
 								</div>
-								<div class="edge_noise_slider" v-if="mode === 'edge'" title="Treat the faces of neighbouring cubes that lie in the same plane as one surface, so edges that carry on over a seam between cubes, or run along one, are found and broken up too.">
+								<div class="edge_noise_slider" v-if="mode === 'edge' || is_line" title="Work on the surface as the model shows it: the faces of neighbouring cubes that lie in the same plane side by side, so edges that carry on over a seam between cubes, or run along one, count too, and the texture just outside a face's area never looks like an edge.">
 									<input type="checkbox" :checked="edge_across" @change="setPaint('edge_across', $event.target.checked)">
 									<span>Find edges across cubes</span>
 								</div>
@@ -2701,6 +2858,13 @@
 											<span>Thickness</span>
 											<input type="range" min="1" max="8" :value="options.thickness" @change="setOption('thickness', $event.target.value)">
 											<span class="edge_noise_value">×{{ options.thickness }}</span>
+										</div>
+										<div class="edge_noise_slider" v-if="preset_three_tone" title="Outline: the dark and mid tones of the preset are the edge, and its brightest tone (darkest for shadows) shows where the line goes on it: every pixel along the edge in your texture gets it the same way, step by step, with the preset's corners and gaps. Line: the old way, the preset's line shape drawn alongside the edge.">
+											<span>Style</span>
+											<select :value="options.style || 'auto'" @change="setOption('style', $event.target.value)">
+												<option value="auto">Outline the edge</option>
+												<option value="line">Line shape</option>
+											</select>
 										</div>
 										<div class="edge_noise_slider" v-if="selected" title="Paint the line in the brush colour, or in the colour of the line in the preset. Auto uses the preset's colour for presets drawn as a whole edge (three tones, like light stone, dark stone and the highlight between them).">
 											<span>Colour</span>
@@ -6005,7 +6169,7 @@
 		author: 'Shapescape',
 		description: 'Brushes for pixel art edges, highlights, shadows, noise and block cells, a colour reference panel, and a tool to add and cut out cubes on the block grid.',
 		icon: 'garage',
-		version: '1.17.0',
+		version: '1.18.0',
 		min_version: '5.0.0',
 		variant: 'both',
 		onload() {

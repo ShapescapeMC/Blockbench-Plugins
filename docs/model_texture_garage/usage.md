@@ -171,7 +171,7 @@ The `Horizontal edges`, `Vertical edges` and `Edge threshold` settings apply to 
 
 ### Edges across cubes
 
-`Find edges across cubes` (Edge Noise Brush panel, on by default): the faces of neighbouring cubes that lie in the same plane and face the same way are treated as one surface, laid out as the model shows them. Edges that carry on from one cube into the next, or run exactly along the seam between two cubes (a light cube on top of a dark one), are found and broken up like edges inside one face. Faces only join up when they are at the same pixel size and turned the same way; a face on its own, or a plane larger than 4096 pixels, works on the texture as before.
+`Find edges across cubes` (Edge Noise, Highlight and Shadow Brush panels, on by default): the faces of neighbouring cubes that lie in the same plane and face the same way are treated as one surface, laid out as the model shows them. Edges that carry on from one cube into the next, or run exactly along the seam between two cubes (a light cube on top of a dark one), are found like edges inside one face, and the texture just outside a face's area (another face's pixels) never counts as an edge. Faces only join up when they are at the same pixel size and turned the same way; a plane larger than 4096 pixels works on the texture as before.
 
 
 ### Line colour
@@ -179,7 +179,7 @@ The `Horizontal edges`, `Vertical edges` and `Edge threshold` settings apply to 
 A line preset can be drawn in two ways:
 
 - **A line over a plain background** (two tones): only the line's shape counts, and the brush paints it in the brush colour.
-- **A whole edge with the line on it** (three tones, such as light stone, dark stone and a white highlight between them): the brush takes the brightest tone as the line for highlights, the darkest for shadows, and remembers its colour.
+- **A whole edge with the line on it** (three tones): the dark and mid tones are the edge, and the brightest tone shows where a highlight goes on it (the darkest, for a shadow). The brush learns from it how deep the line goes from the edge, whether inner corners (the other tone on two sides) get it, and how often and how long the gaps along the edge are. Then it outlines the edge in your texture the same way: every pixel along it, up the sides of each step, in the preset's colour. `Style` switches such a preset to `Line shape` (the way plain line presets work) if you want that instead.
 
 `Colour` in the preset's options picks what the line is painted in: `Preset colour`, `Brush colour`, or `Auto` (the default: the preset's colour for presets drawn as a whole edge, the brush colour otherwise). The swatch next to it shows the preset's line colour.
 ## Painting across cubes
