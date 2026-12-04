@@ -169,6 +169,10 @@ Lines drawn earlier are taken into account. A highlight counts as part of the br
 
 The `Horizontal edges`, `Vertical edges` and `Edge threshold` settings apply to these brushes too. `Follow stroke direction` does not: the line always follows both the flat runs and the steps of an edge, so it stays joined up.
 
+### Edges across cubes
+
+`Find edges across cubes` (Edge Noise Brush panel, on by default): the faces of neighbouring cubes that lie in the same plane and face the same way are treated as one surface, laid out as the model shows them. Edges that carry on from one cube into the next, or run exactly along the seam between two cubes (a light cube on top of a dark one), are found and broken up like edges inside one face. Faces only join up when they are at the same pixel size and turned the same way; a face on its own, or a plane larger than 4096 pixels, works on the texture as before.
+
 ## Painting across cubes
 
 Two switches in the Brush tool bar (and at the top of the Texture Garage panel) work for every brush: the normal brush, the eraser and the brush modes of this plugin.

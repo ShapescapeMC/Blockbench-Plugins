@@ -78,6 +78,7 @@
 			grid_show_modes: {},  // the same for the other brushes: mode -> true to show it there too
 			edge_on_grid: false,  // Edge Noise Brush: only break up the block-grid line nearest the brush
 			edge_line_place: 'center', // where the noise sits on that line: 'center', 'inner' (the block painted in) or 'outer' (the block next to it)
+			edge_across: true,    // Edge Noise Brush: find edges across neighbouring cubes, on the surface as the model shows it
 			paint_across: true,   // brush strokes carry on over every cube they pass, with no gaps at the seams
 			keep_holes: true      // see-through pixels in an otherwise painted face (hollow openings) stay see-through
 		};
@@ -1445,17 +1446,22 @@
 			// the jump to another cube's face lands somewhere else in the texture: that is no
 			// movement, so start measuring afresh there and keep the direction the stroke had
 			const cur = typeof Painter !== 'undefined' && Painter.current;
-			const faceKey = cur && cur.element ? cur.element.uuid + '/' + cur.face : '';
+			let faceKey = cur && cur.element ? cur.element.uuid + '/' + cur.face : '';
+			let px = opts.x, py = opts.y;
+			// on a surface, measure the stroke there: moving from one cube to the next is then a
+			// short step, not a jump across the texture
+			const sp = cache.mode === 'edge' && settings.edge_across ? surfacePixel(Math.floor(opts.x), Math.floor(opts.y)) : null;
+			if (sp) { faceKey = sp.surface.key; px = sp.cx + (opts.x % 1); py = sp.cy + (opts.y % 1); }
 			if (faceKey !== cache.dirFace) {
 				cache.dirFace = faceKey;
-				cache.dirX = opts.x; cache.dirY = opts.y;
+				cache.dirX = px; cache.dirY = py;
 				return;
 			}
-			if (cache.dirX === null) { cache.dirX = opts.x; cache.dirY = opts.y; return; }
-			const mx = Math.abs(opts.x - cache.dirX), my = Math.abs(opts.y - cache.dirY);
+			if (cache.dirX === null) { cache.dirX = px; cache.dirY = py; return; }
+			const mx = Math.abs(px - cache.dirX), my = Math.abs(py - cache.dirY);
 			if (Math.max(mx, my) < STROKE_STEP) return;
 			cache.dir = my > mx ? 'v' : 'h';
-			cache.dirX = opts.x; cache.dirY = opts.y;
+			cache.dirX = px; cache.dirY = py;
 		}
 
 		/** True when the brush has come back to pixel i after leaving it. */
@@ -1466,11 +1472,11 @@
 		}
 
 		/** The edge result after `level` applications, for the current stroke direction. */
-		function edgeResult(level) {
+		function edgeResult(level, holder) {
 			// on a block line only edges along that line count: across lines run 'h', up-and-down lines 'v'
 			const mode = cache.gridLine ? (cache.gridLine.axis === 'y' ? 'h' : 'v')
 				: settings.follow_stroke && cache.dir ? cache.dir : 'both';
-			const levels = cache.levels[mode];
+			const levels = (holder || cache).levels[mode];
 			while (levels.length <= level) {
 				const s = mode === 'both' ? settings : Object.assign({}, settings, {
 					horizontal: mode === 'h' && settings.horizontal,
@@ -1479,6 +1485,138 @@
 				levels.push(edgeLayer(levels[levels.length - 1], s, cache.target, cache.preset, levels.length - 1, cache.presetOpt));
 			}
 			return levels[level];
+		}
+
+		function blendFrom(o, j, px, alpha, opts) {
+			if (o[j + 3] === 0) return px;
+			const opacity = typeof opts.opacity === 'number' ? opts.opacity : 1;
+			const a = Math.max(0, Math.min(1, alpha * opacity));
+			return { r: px.r + (o[j] - px.r) * a, g: px.g + (o[j + 1] - px.g) * a, b: px.b + (o[j + 2] - px.b) * a, a: px.a };
+		}
+
+		/*
+		 * Surfaces. In the texture, the faces of two cubes next to each other sit
+		 * wherever the UV put them, so an edge that runs on from one cube into the
+		 * next, or along the seam between them, isn't an edge there. A surface puts
+		 * every face that lies in the same plane, facing the same way (and turned
+		 * the same way), side by side as the model shows them, at the same pixel
+		 * size. The Edge Noise Brush finds and breaks up edges on that, and each
+		 * pixel is read back from where it lies on it. Built once per stroke.
+		 */
+		const SURFACE_MAX = 4096; // px on a side; bigger planes fall back to the texture
+		function faceCornersPx(face, fx, fy) {
+			const uv = face.uv;
+			let c = [[uv[0], uv[1]], [uv[2], uv[1]], [uv[0], uv[3]], [uv[2], uv[3]]];
+			let r = (((face.rotation || 0) % 360) + 360) % 360;
+			while (r > 0) { c = [c[2], c[0], c[3], c[1]]; r -= 90; }
+			return c.map(p => [p[0] * fx, p[1] * fy]);
+		}
+		function frameKeyOf(cube) {
+			const parts = [];
+			const rotated = v => v && (v[0] || v[1] || v[2]);
+			if (rotated(cube.rotation)) parts.push('c' + cube.rotation.join(',') + '@' + (cube.origin || []).join(','));
+			let g = cube.parent;
+			while (g && typeof Group !== 'undefined' && g instanceof Group) {
+				if (rotated(g.rotation)) parts.push(g.rotation.join(',') + '@' + g.origin.join(','));
+				g = g.parent;
+			}
+			return parts.join('|');
+		}
+		/** Every cube face painted with this texture, where it lies on the model, for the stroke. */
+		function surfaceIndex(texture) {
+			if (cache.surfaceIndex) return cache.surfaceIndex;
+			const index = cache.surfaceIndex = { faces: [], tiles: new Map(), planes: new Map(), surfaces: new Map() };
+			if (typeof Cube === 'undefined') return index;
+			const fx = cache.w / (texture.getUVWidth ? texture.getUVWidth() : cache.w);
+			const fy = cache.h / (texture.getUVHeight ? texture.getUVHeight() : cache.h);
+			for (const cube of Cube.all) {
+				if (!cube.from || !cube.to || cube.visibility === false) continue;
+				const frame = frameKeyOf(cube);
+				for (const key in FACE_AXES) {
+					const face = cube.faces && cube.faces[key];
+					if (!face || face.texture === null || face.texture === false || !Array.isArray(face.uv)) continue;
+					if (face.getTexture && face.getTexture() !== texture) continue;
+					const ax = FACE_AXES[key], plane = FACE_PLANES[key];
+					const eu = cube.to[ax.u[0]] - cube.from[ax.u[0]], ev = cube.to[ax.v[0]] - cube.from[ax.v[0]];
+					if (!(eu > 0) || !(ev > 0)) continue;
+					const c = faceCornersPx(face, fx, fy);
+					const du = [c[1][0] - c[0][0], c[1][1] - c[0][1]], dv = [c[2][0] - c[0][0], c[2][1] - c[0][1]];
+					const det = du[0] * dv[1] - du[1] * dv[0];
+					if (Math.abs(det) < 1e-9) continue;
+					const densU = Math.hypot(du[0], du[1]) / eu, densV = Math.hypot(dv[0], dv[1]) / ev;
+					const info = {
+						c0: c[0], du, dv, det, eu, ev,
+						u0: ax.u[2] * cube[ax.u[1]][ax.u[0]], v0: ax.v[2] * cube[ax.v[1]][ax.v[0]],
+						x0: Math.max(0, Math.floor(Math.min(...c.map(p => p[0])))), x1: Math.min(cache.w, Math.ceil(Math.max(...c.map(p => p[0])))),
+						y0: Math.max(0, Math.floor(Math.min(...c.map(p => p[1])))), y1: Math.min(cache.h, Math.ceil(Math.max(...c.map(p => p[1])))),
+						plane: [key, cube[plane[1]][plane[0]], frame, densU.toFixed(3), densV.toFixed(3)].join('|'),
+						densU, densV
+					};
+					if (info.x1 <= info.x0 || info.y1 <= info.y0) continue;
+					const n = index.faces.push(info) - 1;
+					if (!index.planes.has(info.plane)) index.planes.set(info.plane, []);
+					index.planes.get(info.plane).push(info);
+					for (let ty = info.y0 >> 6; ty <= (info.y1 - 1) >> 6; ty++) for (let tx = info.x0 >> 6; tx <= (info.x1 - 1) >> 6; tx++) {
+						const k = tx + ',' + ty;
+						if (!index.tiles.has(k)) index.tiles.set(k, []);
+						index.tiles.get(k).push(n);
+					}
+				}
+			}
+			return index;
+		}
+		/** Where texture pixel x, y lies on its face: [face, s, t] (0..1 across the face), or null. */
+		function faceAt(index, x, y) {
+			const list = index.tiles.get((x >> 6) + ',' + (y >> 6));
+			if (!list) return null;
+			const px = x + 0.5, py = y + 0.5;
+			for (const n of list) {
+				const f = index.faces[n];
+				if (x < f.x0 || x >= f.x1 || y < f.y0 || y >= f.y1) continue;
+				const rx = px - f.c0[0], ry = py - f.c0[1];
+				const sv = (rx * f.dv[1] - ry * f.dv[0]) / f.det, tv = (f.du[0] * ry - f.du[1] * rx) / f.det;
+				if (sv < 0 || sv > 1 || tv < 0 || tv > 1) continue;
+				return [f, sv, tv];
+			}
+			return null;
+		}
+		/** The surface of one plane: its faces' pixels side by side. */
+		function buildSurface(index, planeKey) {
+			const faces = index.planes.get(planeKey);
+			if (!faces || faces.length < 2) return null; // a face on its own: the texture says it all
+			const dU = faces[0].densU, dV = faces[0].densV;
+			let uMin = Infinity, vMin = Infinity, uMax = -Infinity, vMax = -Infinity;
+			for (const f of faces) { uMin = Math.min(uMin, f.u0); vMin = Math.min(vMin, f.v0); uMax = Math.max(uMax, f.u0 + f.eu); vMax = Math.max(vMax, f.v0 + f.ev); }
+			const w = Math.ceil((uMax - uMin) * dU), h = Math.ceil((vMax - vMin) * dV);
+			if (w < 1 || h < 1 || w > SURFACE_MAX || h > SURFACE_MAX) return null;
+			const data = new Uint8ClampedArray(w * h * 4), src = cache.source.data, tw = cache.w;
+			for (const f of faces) {
+				for (let y = f.y0; y < f.y1; y++) for (let x = f.x0; x < f.x1; x++) {
+					const rx = x + 0.5 - f.c0[0], ry = y + 0.5 - f.c0[1];
+					const sv = (rx * f.dv[1] - ry * f.dv[0]) / f.det, tv = (f.du[0] * ry - f.du[1] * rx) / f.det;
+					if (sv < 0 || sv > 1 || tv < 0 || tv > 1) continue;
+					const cx = Math.floor((f.u0 + sv * f.eu - uMin) * dU), cy = Math.floor((f.v0 + tv * f.ev - vMin) * dV);
+					if (cx < 0 || cy < 0 || cx >= w || cy >= h) continue;
+					const si = (y * tw + x) * 4, di = (cy * w + cx) * 4;
+					data[di] = src[si]; data[di + 1] = src[si + 1]; data[di + 2] = src[si + 2]; data[di + 3] = src[si + 3];
+				}
+			}
+			const source = sourceLayer(data, w, h);
+			return { key: planeKey, w, h, uMin, vMin, dU, dV, source, levels: { both: [source], h: [source], v: [source] } };
+		}
+		/** Texture pixel x, y on its surface: { surface, cx, cy }, or null where it has none. */
+		function surfacePixel(x, y) {
+			if (!cache || !cache.source || !cache.texture) return null;
+			const index = surfaceIndex(cache.texture);
+			const hit = faceAt(index, x, y);
+			if (!hit) return null;
+			const [f, sv, tv] = hit;
+			if (!index.surfaces.has(f.plane)) index.surfaces.set(f.plane, buildSurface(index, f.plane));
+			const surface = index.surfaces.get(f.plane);
+			if (!surface) return null;
+			const cx = Math.floor((f.u0 + sv * f.eu - surface.uMin) * surface.dU), cy = Math.floor((f.v0 + tv * f.ev - surface.vMin) * surface.dV);
+			if (cx < 0 || cy < 0 || cx >= surface.w || cy >= surface.h) return null;
+			return { surface, cx, cy };
 		}
 
 		/** Blends the current pixel towards the worked-out result at that pixel. */
@@ -1509,6 +1647,14 @@
 			}
 			if (isNewPass(i) && settings.grow_on_repeat) {
 				cache.passes[i] = Math.min(Math.max(0, settings.max_growth | 0), cache.passes[i] + 1);
+			}
+			// on the surface: the faces of neighbouring cubes side by side, so edges that carry on
+			// over a seam, or run along one, are found as the model shows them
+			const sp = settings.edge_across ? surfacePixel(x, y) : null;
+			if (sp) {
+				const layer = edgeResult(1 + cache.passes[i], sp.surface);
+				layer.ensure(sp.cx, sp.cy, sp.cx, sp.cy);
+				return blendFrom(layer.data, (sp.cy * layer.w + sp.cx) * 4, px, alpha, opts);
 			}
 			return blendTowards(edgeResult(1 + cache.passes[i]), x, y, px, alpha, opts);
 		}
@@ -1739,6 +1885,7 @@
 				vue.grow_mode = settings.grow_mode;
 				vue.paint_across = !!settings.paint_across;
 				vue.keep_holes = !!settings.keep_holes;
+				vue.edge_across = !!settings.edge_across;
 				vue.noise = {
 					density: settings.noise_density, falloff: settings.noise_falloff,
 					grain: settings.noise_grain, seed: settings.noise_seed
@@ -2327,6 +2474,7 @@
 							grow_mode: 'brush',
 							paint_across: !!settings.paint_across,
 							keep_holes: !!settings.keep_holes,
+							edge_across: !!settings.edge_across,
 							grid: { size: '16', follow: true, show: true, show_here: false, edge_on_grid: false, edge_line_place: 'center' }
 						};
 					},
@@ -2450,6 +2598,10 @@
 										<option value="center">Centred</option>
 										<option value="inner">Inner edge</option>
 									</select>
+								</div>
+								<div class="edge_noise_slider" v-if="mode === 'edge'" title="Treat the faces of neighbouring cubes that lie in the same plane as one surface, so edges that carry on over a seam between cubes, or run along one, are found and broken up too.">
+									<input type="checkbox" :checked="edge_across" @change="setPaint('edge_across', $event.target.checked)">
+									<span>Find edges across cubes</span>
 								</div>
 								<div class="edge_noise_slider" v-if="mode === 'edge'" title="Which tone the brush grows into its neighbour.">
 									<span>Grows</span>
@@ -2769,6 +2921,7 @@
 		function setPaintSetting(key, value) {
 			settings[key] = !!value;
 			saveSettings();
+			if (key === 'edge_across') clearCache();
 			if (key === 'paint_across' && acrossToggle && acrossToggle.value !== settings[key]) acrossToggle.set(settings[key]);
 			if (key === 'keep_holes' && holesToggle && holesToggle.value !== settings[key]) holesToggle.set(settings[key]);
 			refreshPanel();
@@ -5777,7 +5930,7 @@
 		author: 'Shapescape',
 		description: 'Brushes for pixel art edges, highlights, shadows, noise and block cells, a colour reference panel, and a tool to add and cut out cubes on the block grid.',
 		icon: 'garage',
-		version: '1.15.2',
+		version: '1.16.0',
 		min_version: '5.0.0',
 		variant: 'both',
 		onload() {
