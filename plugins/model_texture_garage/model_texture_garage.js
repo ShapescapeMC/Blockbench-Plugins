@@ -3666,20 +3666,53 @@
 		 * its two sides the flatter one (more cube faces lying on it) is the back.
 		 */
 		const FACINGS = { up: [1, 1], down: [1, -1], south: [2, 1], north: [2, -1], east: [0, 1], west: [0, -1] };
+		/** The 8 corners of a preset cube, turned by its rotation (degrees, applied X, then Y, then Z, as Blockbench does). */
+		function cubeCorners(c) {
+			const out = [];
+			const r = (c.rotation || [0, 0, 0]).map(v => v * Math.PI / 180);
+			const o = c.origin || [0, 0, 0];
+			for (let i = 0; i < 8; i++) {
+				let p = [i & 1 ? c.to[0] : c.from[0], i & 2 ? c.to[1] : c.from[1], i & 4 ? c.to[2] : c.from[2]].map((v, k) => v - o[k]);
+				if (r[0]) { const [cs, sn] = [Math.cos(r[0]), Math.sin(r[0])]; p = [p[0], p[1] * cs - p[2] * sn, p[1] * sn + p[2] * cs]; }
+				if (r[1]) { const [cs, sn] = [Math.cos(r[1]), Math.sin(r[1])]; p = [p[0] * cs + p[2] * sn, p[1], -p[0] * sn + p[2] * cs]; }
+				if (r[2]) { const [cs, sn] = [Math.cos(r[2]), Math.sin(r[2])]; p = [p[0] * cs - p[1] * sn, p[0] * sn + p[1] * cs, p[2]]; }
+				out.push(p.map((v, k) => v + o[k]));
+			}
+			return out;
+		}
 		function detectFacing(preset) {
 			const ext = [preset.w, preset.h, preset.d];
 			const a = [0, 1, 2].reduce((best, i) => ext[i] < ext[best] - 1e-6 ? i : best, 1);
 			// no clear thin side (a lump): built standing up, the usual way
 			if (ext[a] > 0.75 * Math.min(...[0, 1, 2].filter(i => i !== a).map(i => ext[i]))) return 'up';
-			let low = 0, high = 0;
+			// Where the geometry really is, rotations included: the back is the flat
+			// side, the one where most of the cubes' corners line up on one plane
+			// (tilted leaves and tips stick out to the other side at odd depths).
+			const corners = [];
+			for (const c of preset.cubes) corners.push(...cubeCorners(c).map(p => p[a]));
+			const lo = Math.min(...corners), hi = Math.max(...corners);
+			const eps = Math.max(0.02, (hi - lo) * 0.02);
+			const low = corners.filter(v => v - lo < eps).length;
+			const high = corners.filter(v => hi - v < eps).length;
+			// it faces away from its back
+			// Tilted cubes poking out past the preset's box show the front most
+			// clearly: whatever sticks out goes away from the wall, never into it.
+			const outLow = Math.max(0, -lo), outHigh = Math.max(0, hi - ext[a]);
+			// ...unless one side is a solid back plate (unturned cubes covering at
+			// least half of the piece's outline lie on it)
+			const o = [0, 1, 2].filter(i => i !== a);
+			let plateLow = 0, plateHigh = 0;
 			for (const c of preset.cubes) {
-				const o = [0, 1, 2].filter(i => i !== a);
+				if (c.rotation && (c.rotation[0] || c.rotation[1] || c.rotation[2])) continue;
 				const area = (c.to[o[0]] - c.from[o[0]]) * (c.to[o[1]] - c.from[o[1]]);
-				if (Math.abs(c.from[a]) < 1e-6) low += area;
-				if (Math.abs(c.to[a] - ext[a]) < 1e-6) high += area;
+				if (Math.abs(c.from[a]) < 1e-6) plateLow += area;
+				if (Math.abs(c.to[a] - ext[a]) < 1e-6) plateHigh += area;
 			}
-			// it faces away from its back (the flatter side)
-			const sign = low >= high ? 1 : -1;
+			const half = 0.5 * ext[o[0]] * ext[o[1]];
+			let sign;
+			if ((plateLow >= half) !== (plateHigh >= half)) sign = plateLow >= half ? 1 : -1;
+			else if (Math.abs(outLow - outHigh) > eps) sign = outHigh > outLow ? 1 : -1;
+			else sign = low >= high ? 1 : -1;
 			return Object.keys(FACINGS).find(k => FACINGS[k][0] === a && FACINGS[k][1] === sign);
 		}
 		/**
@@ -6959,7 +6992,7 @@
 		author: 'Shapescape',
 		description: 'Brushes for pixel art edges, highlights, shadows, noise and block cells, a colour reference panel, and a tool to add and cut out cubes on the block grid.',
 		icon: 'garage',
-		version: '1.23.0',
+		version: '1.23.1',
 		min_version: '5.0.0',
 		variant: 'both',
 		onload() {
