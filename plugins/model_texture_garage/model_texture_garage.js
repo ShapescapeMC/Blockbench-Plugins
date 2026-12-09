@@ -16,7 +16,8 @@
  *
  * Modelling, in the Edit tab:
  * - Block Grid Cube tool: click a face to add a cube on the block grid, or
- *   to cut one out or mark one hollow, named ADD, CUTOUT or HOLLOW.
+ *   to cut one out or mark one hollow, named ADD, CUTOUT or HOLLOW, or spray
+ *   saved pieces of geometry (geo presets) onto the model.
  * - BlockPatcher: turns those cubes into real geometry (cuts, added cubes,
  *   see-through hollows), merges cubes, drops hidden faces and lays out the
  *   UV, in a preview tab where you can restore what went wrong, then confirm.
@@ -3459,6 +3460,10 @@
 			drag_draw: true,        // hold the mouse and drag to place a line of cubes
 			show_grid: true,        // grid lines on the model at the placing grid, while the tool is in hand
 			right_click_delete: true, // right-click (without dragging) deletes the cube under the cursor
+			geo_preset: '',         // Geo preset mode: the preset sprayed
+			geo_place_as: 'add',    // 'add': placed as ADD cubes (BlockPatcher joins and paints them), 'plain': the preset's own names
+			geo_rotate: true,       // each copy turned a random quarter turn on the surface
+			geo_mirror: false,      // each copy mirrored at random
 			overlay: 'always'       // coloured boxes on placed ADD / CUTOUT / HOLLOW cubes: 'always', 'tool' (while placing) or 'off'
 		};
 		const STORAGE_KEY = 'block_grid_modeler_settings';
@@ -3466,8 +3471,12 @@
 		const MODES = {
 			add: { name: 'Add', icon: 'add_box', color: '#3ddc84', inside: false, undo: 'Add block cube' },
 			cutout: { name: 'Cut out', icon: 'indeterminate_check_box', color: '#d7263d', inside: true, undo: 'Add cut-out cube' },
-			hollow: { name: 'Hollow', icon: 'check_box_outline_blank', color: '#4aa8ff', inside: true, undo: 'Add hollow cube' }
+			hollow: { name: 'Hollow', icon: 'check_box_outline_blank', color: '#4aa8ff', inside: true, undo: 'Add hollow cube' },
+			geo: { name: 'Geo preset', icon: 'grain', color: '#ffb020', inside: false, undo: 'Place geo preset' }
 		};
+		// the modes that make named placeholder cubes
+		const PATCH_MODES = ['add', 'cutout', 'hollow'];
+		const GEO_STORAGE_KEY = 'block_grid_geo_presets';
 		const TOOL_COLOR = '#d7263d';
 
 		/* ---------- core (pure, testable) ---------- */
@@ -3506,11 +3515,12 @@
 			const gr = Array.isArray(grid) ? grid : [grid, grid, grid];
 			const step = [0, 1, 2].map(a => gr[a] > 0 ? gr[a] : sz[a]);
 			const inside = mode === 'cutout' || mode === 'hollow';
+			const flush = inside || mode === 'geo'; // a geo preset sits right on the face, like a cut-out starts at it
 			const snap = (v, a) => Math.round((v - off[a]) / step[a]) * step[a] + off[a];
 			const from = [0, 0, 0], to = [0, 0, 0];
 			for (let a = 0; a < 3; a++) {
 				if (normal[a] !== 0) {
-					const surface = inside && typeof facePlane === 'number' ? facePlane : snap(point[a], a);
+					const surface = flush && typeof facePlane === 'number' ? facePlane : snap(point[a], a);
 					const outward = normal[a] > 0;
 					// add builds out from the face, cut out and hollow reach in from it
 					if (inside === outward) { to[a] = surface; from[a] = surface - sz[a]; }
@@ -3622,13 +3632,77 @@
 			return points;
 		}
 
+		/*
+		 * Geo presets: a small piece of geometry (a vein block, rubble, studs)
+		 * built lying on a floor, saved, and sprayed onto faces. A preset is
+		 * { w, d, h, cubes: [{ name, from, to, inflate }] }: cubes relative to the
+		 * bottom corner of what was saved, w along x, d along z, h up (y).
+		 */
+		function presetFromBoxes(boxes) {
+			const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+			for (const b of boxes) for (let i = 0; i < 3; i++) { min[i] = Math.min(min[i], b.from[i]); max[i] = Math.max(max[i], b.to[i]); }
+			return {
+				w: max[0] - min[0], h: max[1] - min[1], d: max[2] - min[2],
+				cubes: boxes.map(b => ({
+					name: b.name || 'cube', inflate: b.inflate || 0,
+					from: b.from.map((v, i) => v - min[i]), to: b.to.map((v, i) => v - min[i])
+				}))
+			};
+		}
+		// for a face along each axis: the two axes along the face [across, up the face]
+		const TANGENTS = { 0: [2, 1], 1: [0, 2], 2: [0, 1] };
+		/** The box a preset takes on a face along `normal`, turned `rot` quarter turns: [x, y, z] sizes. */
+		function presetRegionSize(preset, normal, rot) {
+			const a = normal.findIndex(v => v !== 0);
+			const [ta, tb] = TANGENTS[a];
+			const size = [0, 0, 0];
+			size[a] = preset.h;
+			size[ta] = rot % 2 ? preset.d : preset.w;
+			size[tb] = rot % 2 ? preset.w : preset.d;
+			return size;
+		}
+		/**
+		 * The preset's cubes placed in `region` (a box from targetCell) on a face
+		 * along `normal`: its floor on the face, its up pointing out of it, turned
+		 * `rot` quarter turns and mirrored when `mirror`. Returns [{ name, inflate, from, to }].
+		 */
+		function placePreset(preset, region, normal, rot, mirror) {
+			const a = normal.findIndex(v => v !== 0), out = normal[a] > 0;
+			const [ta, tb] = TANGENTS[a];
+			const W = preset.w, D = preset.d;
+			const turn = (u, v) => {
+				if (mirror) u = W - u;
+				switch (((rot % 4) + 4) % 4) {
+					case 1: return [D - v, u];
+					case 2: return [W - u, D - v];
+					case 3: return [v, W - u];
+					default: return [u, v];
+				}
+			};
+			return preset.cubes.map(c => {
+				const p1 = turn(c.from[0], c.from[2]), p2 = turn(c.to[0], c.to[2]);
+				const from = [0, 0, 0], to = [0, 0, 0];
+				from[ta] = region.from[ta] + Math.min(p1[0], p2[0]); to[ta] = region.from[ta] + Math.max(p1[0], p2[0]);
+				from[tb] = region.from[tb] + Math.min(p1[1], p2[1]); to[tb] = region.from[tb] + Math.max(p1[1], p2[1]);
+				if (out) { from[a] = region.from[a] + c.from[1]; to[a] = region.from[a] + c.to[1]; }
+				else { from[a] = region.to[a] - c.to[1]; to[a] = region.to[a] - c.from[1]; }
+				return { name: c.name, inflate: c.inflate || 0, from, to };
+			});
+		}
+		/** A steady pseudo-random number 0..1 for a spot, so the preview and the placed copy agree. */
+		function spotRandom(p, salt) {
+			let h = Math.imul(Math.round(p[0] * 16) | 0, 73856093) ^ Math.imul(Math.round(p[1] * 16) | 0, 19349663) ^ Math.imul(Math.round(p[2] * 16) | 0, 83492791) ^ Math.imul(salt | 0, 2654435761);
+			h = Math.imul(h ^ (h >>> 15), 2246822519); h ^= h >>> 13;
+			return (h >>> 0) / 4294967296;
+		}
+
 		/** The next mode for the X key: Add and Cut out swap; Hollow goes to Add. */
 		function toggledMode(mode) {
 			return mode === 'add' ? 'cutout' : 'add';
 		}
 
 		if (typeof module !== 'undefined' && module.exports) {
-			Object.assign(module.exports, { targetCell, gridOffset, toggledMode, cellsBetween, steppedSize, modeOfName, stackOut, boxGridLines, FACE_NORMALS, MODELER_DEFAULTS: DEFAULTS });
+			Object.assign(module.exports, { targetCell, gridOffset, toggledMode, cellsBetween, steppedSize, modeOfName, stackOut, boxGridLines, presetFromBoxes, placePreset, presetRegionSize, spotRandom, FACE_NORMALS, MODELER_DEFAULTS: DEFAULTS });
 		}
 		if (typeof Plugin === 'undefined') return;
 
@@ -3782,12 +3856,100 @@
 
 		/* --- hover preview --- */
 
+		/* --- geo presets --- */
+
+		function loadGeoPresets() {
+			try {
+				const all = JSON.parse(localStorage.getItem(GEO_STORAGE_KEY) || '{}');
+				return all && typeof all === 'object' ? all : {};
+			} catch (e) { return {}; }
+		}
+		function saveGeoPresets(all) {
+			try { localStorage.setItem(GEO_STORAGE_KEY, JSON.stringify(all)); } catch (e) {}
+		}
+		function currentPreset() {
+			const all = loadGeoPresets();
+			const p = all[settings.geo_preset];
+			return p && Array.isArray(p.cubes) && p.cubes.length ? p : null;
+		}
+		/** Saves the selected cubes as a geo preset, asking for its name. */
+		function saveSelectionAsPreset() {
+			const cubes = (typeof Cube !== 'undefined' && Cube.selected) ? Cube.selected.slice() : [];
+			if (!cubes.length) {
+				Blockbench.showQuickMessage('Select the cubes of your preset first, built lying on a floor (facing up)', 2500);
+				return;
+			}
+			const preset = presetFromBoxes(cubes.map(c => ({ name: c.name, from: c.from, to: c.to, inflate: c.inflate })));
+			Blockbench.textPrompt('Geo preset name', settings.geo_preset || 'veins', (name) => {
+				name = String(name || '').trim();
+				if (!name) return;
+				const all = loadGeoPresets();
+				all[name] = preset;
+				saveGeoPresets(all);
+				settings.geo_preset = name;
+				saveSettings();
+				syncPanel();
+				Blockbench.showQuickMessage(`Saved "${name}": ${preset.cubes.length} cubes, ${preset.w} × ${preset.d}, ${preset.h} high`, 2500);
+			});
+		}
+		function deletePreset(name) {
+			const all = loadGeoPresets();
+			if (!all[name]) return;
+			Blockbench.showMessageBox({ title: 'Delete geo preset', message: `Delete the geo preset "${name}"?`, buttons: ['dialog.confirm', 'dialog.cancel'] }, (button) => {
+				if (button !== 0) return;
+				delete all[name];
+				saveGeoPresets(all);
+				if (settings.geo_preset === name) settings.geo_preset = Object.keys(all)[0] || '';
+				saveSettings();
+				clearPreview();
+				syncPanel();
+			});
+		}
+		function setGeoSetting(key, value) {
+			if (key === 'geo_preset') settings.geo_preset = String(value || '');
+			if (key === 'geo_place_as') settings.geo_place_as = value === 'plain' ? 'plain' : 'add';
+			if (key === 'geo_rotate' || key === 'geo_mirror') settings[key] = !!value;
+			saveSettings();
+			clearPreview();
+			if (lastHover) showPreview(lastHover);
+			syncPanel();
+		}
+		/** Where a copy of the preset goes for a hit: the box it takes (snapped to the grid). */
+		function geoRegion(hit, preset) {
+			const centred = typeof Format !== 'undefined' && !!Format.centered_grid;
+			const a = hit.normal.findIndex(v => v !== 0);
+			const facePlane = typeof hit.facePlane === 'number' ? hit.facePlane : (hit.normal[a] > 0 ? hit.cube.to[a] : hit.cube.from[a]);
+			const size = presetRegionSize(preset, hit.normal, 0);
+			const g = Number(settings.grid);
+			const grid = settings.grid === 'size' || !g ? size.map(v => Math.max(1, v)) : [g, g, g];
+			return targetCell(hit.point, hit.normal, size, 'geo', centred, facePlane, grid);
+		}
+		/** The preset's cubes in a region, turned and mirrored the way that spot always gets. */
+		function geoBoxes(preset, region, normal) {
+			const square = Math.abs(preset.w - preset.d) < 1e-6;
+			const r = spotRandom(region.from, 1);
+			const rot = settings.geo_rotate ? (square ? Math.floor(r * 4) : Math.floor(r * 2) * 2) : 0;
+			const mirror = !!settings.geo_mirror && spotRandom(region.from, 2) < 0.5;
+			return placePreset(preset, region, normal, rot, mirror);
+		}
+		/** Places one copy of the preset in a region. Returns the cubes made. */
+		function placeGeo(preset, region, normal, source, faceKey) {
+			const made = [];
+			for (const b of geoBoxes(preset, region, normal)) {
+				const asAdd = settings.geo_place_as !== 'plain';
+				const cube = makeCube(b, source, faceKey, { name: asAdd ? nameFor('add') : b.name, inflate: asAdd ? 0 : b.inflate });
+				if (cube) made.push(cube);
+			}
+			return made;
+		}
+
 		let lastHover = null;
 
 		function clearPreview() {
 			if (!preview) return;
 			if (preview.parent) preview.parent.remove(preview);
-			preview.geometry.dispose();
+			if (typeof preview.traverse === 'function') preview.traverse(o => { if (o.geometry) o.geometry.dispose(); });
+			else if (preview.geometry) preview.geometry.dispose();
 			preview = null;
 		}
 
@@ -3796,6 +3958,7 @@
 			clearPreview();
 			lastHover = hit;
 			if (!hit) return;
+			if (settings.mode === 'geo') { showGeoPreview(hit); return; }
 			const cell = cellFor(hit);
 			const mode = MODES[settings.mode];
 			if (!previewMaterials[settings.mode]) {
@@ -3817,6 +3980,31 @@
 			c.mesh.add(preview);
 		}
 
+		/** Wire boxes for every cube of the preset where the next copy would go. */
+		function showGeoPreview(hit) {
+			const preset = currentPreset();
+			if (!preset) return;
+			const region = geoRegion(hit, preset);
+			if (!previewMaterials.geo) previewMaterials.geo = new THREE.LineBasicMaterial({ color: MODES.geo.color, depthTest: false, transparent: true });
+			if (!previewMaterials.geo_area) previewMaterials.geo_area = new THREE.LineBasicMaterial({ color: MODES.geo.color, depthTest: false, transparent: true, opacity: 0.3 });
+			const c = hit.cube;
+			const group = new THREE.Group();
+			const addBox = (b, material) => {
+				const size = [0, 1, 2].map(a => Math.max(0.01, b.to[a] - b.from[a]));
+				const box = new THREE.BoxGeometry(size[0], size[1], size[2]);
+				const line = new THREE.LineSegments(new THREE.EdgesGeometry(box), material);
+				box.dispose();
+				line.position.set((b.from[0] + b.to[0]) / 2 - c.origin[0], (b.from[1] + b.to[1]) / 2 - c.origin[1], (b.from[2] + b.to[2]) / 2 - c.origin[2]);
+				line.renderOrder = 10;
+				group.add(line);
+			};
+			addBox(region, previewMaterials.geo_area);
+			for (const b of geoBoxes(preset, region, hit.normal)) addBox(b, previewMaterials.geo);
+			group.name = 'block_grid_modeler_preview';
+			preview = group;
+			c.mesh.add(group);
+		}
+
 		/* --- adding cubes --- */
 
 		function sameCubeExists(name, from, to) {
@@ -3830,9 +4018,9 @@
 		 * that was clicked, without an undo step of its own. Returns it, or null if
 		 * the same cube is already there.
 		 */
-		function makeCube(cell, source, faceKey) {
+		function makeCube(cell, source, faceKey, opts) {
 			const mode = MODES[settings.mode];
-			const name = nameFor(settings.mode);
+			const name = opts && opts.name ? opts.name : nameFor(settings.mode);
 			if (sameCubeExists(name, cell.from, cell.to)) return null;
 			const parent = source.parent instanceof Group ? source.parent : null;
 			const cube = new Cube({
@@ -3841,7 +4029,7 @@
 				to: cell.to.slice(),
 				// keep the pivot of the cube it was placed against, so it moves with the same bone
 				origin: source.origin.slice(),
-				inflate: mode.inside ? Number(settings.cutout_inflate) || 0 : 0,
+				inflate: opts && typeof opts.inflate === 'number' ? opts.inflate : (mode.inside ? Number(settings.cutout_inflate) || 0 : 0),
 				box_uv: source.box_uv,
 				autouv: source.autouv
 			}).init();
@@ -3893,6 +4081,7 @@
 		let stroke = null;
 
 		function startStroke(hit) {
+			if (settings.mode === 'geo') return startGeoStroke(hit);
 			const cell = cellFor(hit);
 			const axis = hit.normal.findIndex(v => v !== 0);
 			Undo.initEdit({ outliner: true, elements: [], selection: true });
@@ -3906,6 +4095,7 @@
 
 		function continueStroke(hit) {
 			if (!stroke || !hit || hit.normal.join(',') !== stroke.normal) return;
+			if (stroke.geo) return continueGeoStroke(hit);
 			const size = cubeSize();
 			const cell = cellFor(hit);
 			// stay on the layer the stroke started on, and a whole cube apart from its first cube,
@@ -3920,6 +4110,37 @@
 				if (cube) stroke.cubes.push(cube);
 			}
 			stroke.last = cell.from.slice();
+		}
+
+		/* a geo stroke: one copy of the preset where you press, more along the drag, a whole copy apart */
+		function startGeoStroke(hit) {
+			const preset = currentPreset();
+			if (!preset) {
+				Blockbench.showQuickMessage('Pick a geo preset first, or save one from selected cubes', 2500);
+				return;
+			}
+			const region = geoRegion(hit, preset);
+			const axis = hit.normal.findIndex(v => v !== 0);
+			const size = [0, 1, 2].map(i => region.to[i] - region.from[i]);
+			Undo.initEdit({ outliner: true, elements: [], selection: true });
+			stroke = { geo: true, preset, size, source: hit.cube, face: hit.face, normal: hit.normal.join(','), normalVec: hit.normal.slice(), axis, layer: region.from[axis], start: region.from.slice(), last: region.from.slice(), cubes: [] };
+			stroke.cubes.push(...placeGeo(preset, region, hit.normal, hit.cube, hit.face));
+			window.addEventListener('mouseup', endStroke, true);
+			if (!settings.drag_draw) endStroke();
+		}
+		function continueGeoStroke(hit) {
+			const region = geoRegion(hit, stroke.preset);
+			const size = stroke.size;
+			region.from[stroke.axis] = stroke.layer;
+			for (let i = 0; i < 3; i++) {
+				if (i !== stroke.axis) region.from[i] = stroke.start[i] + Math.round((region.from[i] - stroke.start[i]) / (size[i] || 1)) * (size[i] || 1);
+			}
+			if (region.from.every((v, i) => v === stroke.last[i])) return;
+			for (const from of cellsBetween(stroke.last, region.from, size.map(v => v || 1), stroke.axis)) {
+				const r = { from, to: from.map((v, i) => v + size[i]) };
+				stroke.cubes.push(...placeGeo(stroke.preset, r, stroke.normalVec, stroke.source, stroke.face));
+			}
+			stroke.last = region.from.slice();
 		}
 
 		function endStroke() {
@@ -4149,7 +4370,7 @@
 		 * Blockbench sees it; with any other tool the wheel does what it always does.
 		 */
 		function onWheel(event) {
-			if (!tool || Toolbox.selected !== tool || !(event.ctrlKey || event.metaKey)) return;
+			if (!tool || Toolbox.selected !== tool || !(event.ctrlKey || event.metaKey) || settings.mode === 'geo') return;
 			const t = event.target;
 			if (!t || t.tagName !== 'CANVAS' || !t.closest || !t.closest('.preview')) return;
 			event.preventDefault();
@@ -4182,7 +4403,7 @@
 
 		function countByName() {
 			const counts = {};
-			for (const mode in MODES) counts[mode] = Cube.all.filter(c => c.name === nameFor(mode)).length;
+			for (const mode of PATCH_MODES) counts[mode] = Cube.all.filter(c => c.name === nameFor(mode)).length;
 			return counts;
 		}
 
@@ -4201,6 +4422,12 @@
 			vue.overlay = settings.overlay || 'always';
 			vue.right_click_delete = settings.right_click_delete !== false;
 			vue.show_grid = !!settings.show_grid;
+			const presets = loadGeoPresets();
+			vue.geo_presets = Object.keys(presets).sort().map(name => {
+				const p = presets[name];
+				return { name, info: `${p.cubes.length} cubes, ${p.w} × ${p.d}, ${p.h} high` };
+			});
+			vue.geo = { preset: settings.geo_preset, place_as: settings.geo_place_as || 'add', rotate: !!settings.geo_rotate, mirror: !!settings.geo_mirror };
 			try { vue.counts = countByName(); } catch (e) {}
 		}
 
@@ -4236,14 +4463,20 @@
 							overlay: settings.overlay || 'always',
 							right_click_delete: settings.right_click_delete !== false,
 							show_grid: !!settings.show_grid,
-							counts: { add: 0, cutout: 0, hollow: 0 }
+							counts: { add: 0, cutout: 0, hollow: 0 },
+							geo_presets: [],
+							geo: { preset: settings.geo_preset, place_as: settings.geo_place_as || 'add', rotate: !!settings.geo_rotate, mirror: !!settings.geo_mirror }
 						};
 					},
 					computed: {
+						patch_modes() { return this.modes.filter(m => m.key !== 'geo'); },
 						custom_size() { return !this.sizes.includes(this.size); }
 					},
 					methods: {
 						setMode(mode) { setMode(mode); },
+						setGeo(key, value) { setGeoSetting(key, value); },
+						savePreset() { saveSelectionAsPreset(); },
+						deletePreset(name) { deletePreset(name); },
 						setSize(size) { setSize(size); },
 						setAxisSize(key, size) { setAxisSize(key, size); },
 						setSeparate(on) { setSeparate(on); },
@@ -4284,8 +4517,40 @@
 								</div>
 							</div>
 							<p class="bgc_hint" v-if="x_toggles">Press X to switch between Add and Cut out.</p>
-							<p class="bgc_hint">Ctrl + mouse wheel makes the cube bigger or smaller.</p>
+							<p class="bgc_hint" v-if="mode !== 'geo'">Ctrl + mouse wheel makes the cube bigger or smaller.</p>
 
+							<template v-if="mode === 'geo'">
+								<label>Geo preset <span class="bgc_subtle">sprayed onto the face you point at</span></label>
+								<div class="bgc_presets">
+									<div v-for="p in geo_presets" :key="p.name" class="bgc_preset" :class="{selected: geo.preset === p.name}" @click="setGeo('geo_preset', p.name)" :title="p.info">
+										<i class="material-icons" style="color:#ffb020">grain</i>
+										<span class="bgc_preset_name">{{ p.name }}</span>
+										<span class="bgc_subtle">{{ p.info }}</span>
+										<i class="material-icons bgc_preset_delete" title="Delete this preset" @click.stop="deletePreset(p.name)">delete</i>
+									</div>
+									<p class="bgc_hint" v-if="!geo_presets.length">No geo presets yet. Build a piece lying on a floor (facing up), for example a 16 × 16 vein block, select its cubes and save it.</p>
+								</div>
+								<div class="bgc_buttons">
+									<div class="bgc_button" @click="savePreset()" title="Save the selected cubes as a geo preset. Build it lying on a floor: its bottom sits on the face you spray onto, and its up points out of it.">
+										<i class="material-icons">add_photo_alternate</i><span>Save selection as preset</span>
+									</div>
+								</div>
+								<div class="bgc_row" title="ADD cubes: BlockPatcher joins them to the model and paints them like what they sit on. Plain cubes: they keep the names from the preset.">
+									<span>Place as</span>
+									<select :value="geo.place_as" @change="setGeo('geo_place_as', $event.target.value)">
+										<option value="add">ADD cubes</option>
+										<option value="plain">plain cubes</option>
+									</select>
+								</div>
+								<div class="bgc_row" title="Turn every copy a random quarter turn on the surface (half turns for presets that aren't square), so the pattern doesn't repeat.">
+									<input type="checkbox" :checked="geo.rotate" @change="setGeo('geo_rotate', $event.target.checked)"><span>Random rotation</span>
+								</div>
+								<div class="bgc_row" title="Mirror copies at random.">
+									<input type="checkbox" :checked="geo.mirror" @change="setGeo('geo_mirror', $event.target.checked)"><span>Random mirror</span>
+								</div>
+							</template>
+
+							<template v-if="mode !== 'geo'">
 							<label>Cube size <span class="bgc_subtle">in model units, 16 is one block</span></label>
 							<div class="bgc_buttons" v-if="!separate">
 								<div v-for="s in sizes" :key="s" class="bgc_button bgc_size" :class="{selected: size === s}" @click="setSize(s)">{{ s }}</div>
@@ -4304,6 +4569,7 @@
 								<input type="checkbox" :checked="separate" @change="setSeparate($event.target.checked)">
 								<span>Width, height and depth separately</span>
 							</div>
+							</template>
 
 							<label>Grid <span class="bgc_subtle">where cubes may sit, in model units</span></label>
 							<div class="bgc_buttons">
@@ -4317,7 +4583,7 @@
 							</div>
 
 							<label>Names <span class="bgc_subtle">for your build script, always in capitals</span></label>
-							<div class="bgc_row" v-for="m in modes" :key="'n' + m.key">
+							<div class="bgc_row" v-for="m in patch_modes" :key="'n' + m.key">
 								<i class="material-icons" :style="{color: m.color}">{{ m.icon }}</i>
 								<input type="text" :value="names[m.key]" @change="setName(m.key, $event.target.value)">
 								<span class="bgc_subtle" :title="'Cubes named ' + names[m.key] + ' in this model'">{{ counts[m.key] }}</span>
@@ -4377,7 +4643,7 @@
 					_info: { type: 'info', text: 'Names are always written in capitals. Change them to whatever your build script looks for.' }
 				},
 				onConfirm(result) {
-					for (const mode in MODES) {
+					for (const mode of PATCH_MODES) {
 						settings[mode + '_name'] = String(result[mode + '_name'] || DEFAULTS[mode + '_name']).toUpperCase();
 					}
 					settings.cutout_inflate = Math.max(0, Number(result.cutout_inflate) || 0);
@@ -4406,6 +4672,13 @@
 					.bgc_size { min-width: 28px; justify-content: center; }
 					.bgc_custom { width: 64px; }
 					.bgc_axis { margin: 2px 0 6px; }
+					.bgc_presets { margin-bottom: 6px; }
+					.bgc_preset { display: flex; align-items: center; gap: 6px; padding: 2px 4px; cursor: pointer; border-radius: 4px; }
+					.bgc_preset:hover { background-color: var(--color-button); }
+					.bgc_preset.selected { background-color: var(--color-selected); }
+					.bgc_preset_name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+					.bgc_preset_delete { opacity: 0; font-size: 18px; }
+					.bgc_preset:hover .bgc_preset_delete { opacity: 0.7; }
 					.bgc_axis_name { display: block; margin-bottom: 2px; }
 					.bgc_custom.selected { outline: 2px solid var(--color-accent); }
 					.bgc_row { display: flex; align-items: center; gap: 8px; margin: 4px 0; }
@@ -6242,7 +6515,7 @@
 		author: 'Shapescape',
 		description: 'Brushes for pixel art edges, highlights, shadows, noise and block cells, a colour reference panel, and a tool to add and cut out cubes on the block grid.',
 		icon: 'garage',
-		version: '1.20.1',
+		version: '1.21.0',
 		min_version: '5.0.0',
 		variant: 'both',
 		onload() {

@@ -263,6 +263,22 @@ With `Grid` on `Cube size`, cubes snap to a grid of their own size laid over the
 
 Pick another `Grid` to snap to a different step. Across the face, the cube is centred on the cursor as near as the grid allows. In depth, an added cube starts at the grid line nearest the face, so on a fine grid it stacks flush on faces that are not on a block edge. Cut out and Hollow cubes always start at the face itself. A line drawn by dragging keeps its cubes a whole cube apart, starting from the first one, so a fine grid never leaves overlaps along the line. On formats with a centred grid, such as Bedrock entities, blocks span -8 to 8 on the x and z axes, and the grid follows that.
 
+### Geo presets
+
+`Geo preset` mode sprays a saved piece of geometry, such as a 16 × 16 vein block, rubble or studs, onto the model.
+
+1. Build the piece anywhere in the model, lying on a floor: its bottom is what sits on the face you spray onto, and its up points out of that face.
+2. Select its cubes, pick `Geo preset` in the Block Grid Cube panel and click `Save selection as preset`. Give it a name. Presets are kept in Blockbench and work in every model.
+3. Pick the preset in the list. Hovering a face shows every cube of it where the next copy goes; click to place one, or hold and drag to spray copies along the surface, a whole copy apart. It works on every side: on a wall the piece stands out sideways, underneath it hangs down. The whole spray is one undo step.
+
+Options:
+
+- `Place as`: `ADD cubes` (the default), so BlockPatcher joins them to the model and paints them like what they sit on, or `plain cubes`, keeping the names from the preset.
+- `Random rotation`: every copy gets a random quarter turn on the surface (half turns for presets that aren't square), so the pattern doesn't repeat. The preview shows the turn the next copy gets.
+- `Random mirror`: mirrors copies at random.
+
+The `Grid` setting still applies: `Cube size` snaps copies to a grid as big as the preset, a smaller step lets you place them more freely. Hover the trash icon next to a preset to delete it.
+
 ### Placing in hollows
 
 Clicks go through see-through parts of the texture, such as the opening over a hollow, to the walls inside it. A hollow's walls count as seen from inside: `Add` fills the hollow back in from the wall you point at, and `Cut out` cuts on behind that wall, deeper into the model. BlockPatcher then does the rest (see below).
