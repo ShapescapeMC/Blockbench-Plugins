@@ -4168,9 +4168,23 @@
 			const e = new THREE.Euler().setFromRotationMatrix(W, order);
 			return [e.x, e.y, e.z].map(r => Math.round(r * 180 / Math.PI * 1000) / 1000 || 0);
 		}
+		/** The name for copies of a preset: the preset's name, made safe for bone and cube names. */
+		function copyBaseName(presetName) {
+			return String(presetName || 'geo').trim().replace(/[^A-Za-z0-9_]+/g, '_').replace(/^_+|_+$/g, '') || 'geo';
+		}
+		/** The next free copy number for a preset in this model: veins_1, veins_2, ... */
+		function nextCopyNumber(base) {
+			const re = new RegExp('^' + base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '_(\\d+)$');
+			let max = 0;
+			for (const c of Cube.all) { const m = re.exec(String(c.name || '')); if (m) max = Math.max(max, Number(m[1])); }
+			return max + 1;
+		}
 		/** Places one copy of the preset in a region, unless the spot is taken. Returns the cubes made. */
 		function placeGeo(preset, region, normal, source, faceKey, shared) {
 			if (spotTaken(region)) return [];
+			// every cube of this copy is called <preset>_<n>, so each copy can be found and edited later
+			const base = copyBaseName(settings.geo_preset);
+			const copyName = base + '_' + nextCopyNumber(base);
 			const square = Math.abs(preset.w - preset.d) < 1e-6;
 			const r = spotRandom(region.from, 1);
 			const rot = settings.geo_rotate ? (square ? Math.floor(r * 4) : Math.floor(r * 2) * 2) : 0;
@@ -4180,7 +4194,7 @@
 			const asAdd = settings.geo_place_as !== 'plain';
 			placePreset(preset, region, normal, rot, mirror).forEach((b) => {
 				const local = preset.cubes[b.index];
-				const cube = makeCube(b, source, faceKey, { name: asAdd ? nameFor('add') : b.name, inflate: asAdd ? 0 : b.inflate });
+				const cube = makeCube(b, source, faceKey, { name: asAdd ? nameFor('add') : copyName, inflate: asAdd ? 0 : b.inflate });
 				if (!cube) return;
 				if (local.rotation && b.origin) {
 					cube.extend({ rotation: turnedRotation(local.rotation, T.M), origin: b.origin });
@@ -4811,7 +4825,7 @@
 										<i class="material-icons">add_photo_alternate</i><span>Save selection as preset</span>
 									</div>
 								</div>
-								<div class="bgc_row" title="The preset's cubes and texture: they keep the preset's names, rotations and texture; all copies share one spot of the texture. ADD cubes: BlockPatcher joins them to the model and paints them like what they sit on.">
+								<div class="bgc_row" title="The preset's cubes and texture: every cube of a copy is named after the preset with a running number (veins_1, veins_2, ...), and keeps the preset's rotations and texture; all copies share one spot of the texture. ADD cubes: BlockPatcher joins them to the model and paints them like what they sit on.">
 									<span>Place as</span>
 									<select :value="geo.place_as" @change="setGeo('geo_place_as', $event.target.value)">
 										<option value="plain">the preset's cubes and texture</option>
@@ -6791,7 +6805,7 @@
 		author: 'Shapescape',
 		description: 'Brushes for pixel art edges, highlights, shadows, noise and block cells, a colour reference panel, and a tool to add and cut out cubes on the block grid.',
 		icon: 'garage',
-		version: '1.22.0',
+		version: '1.22.1',
 		min_version: '5.0.0',
 		variant: 'both',
 		onload() {
