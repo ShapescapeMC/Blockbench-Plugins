@@ -268,12 +268,14 @@ Pick another `Grid` to snap to a different step. Across the face, the cube is ce
 `Geo preset` mode sprays a saved piece of geometry, such as a 16 × 16 vein block, rubble or studs, onto the model.
 
 1. Build the piece anywhere in the model, lying on a floor: its bottom is what sits on the face you spray onto, and its up points out of that face.
-2. Select its cubes, pick `Geo preset` in the Block Grid Cube panel and click `Save selection as preset`. Give it a name. Presets are kept in Blockbench and work in every model.
+2. Select its cubes, pick `Geo preset` in the Block Grid Cube panel and click `Save selection as preset`. Give it a name. The preset keeps the cubes, their names and rotations, and the pixels of every face. Presets are kept in Blockbench and work in every model.
 3. Pick the preset in the list. Hovering a face shows every cube of it where the next copy goes; click to place one, or hold and drag to spray copies along the surface, a whole copy apart. It works on every side: on a wall the piece stands out sideways, underneath it hangs down. The whole spray is one undo step.
+
+A spot that already has something in it (an earlier copy, or any other cube) is skipped, so spraying over the same area twice adds nothing.
 
 Options:
 
-- `Place as`: `ADD cubes` (the default), so BlockPatcher joins them to the model and paints them like what they sit on, or `plain cubes`, keeping the names from the preset.
+- `Place as`: `the preset's cubes and texture` (the default): copies keep the preset's names, rotations (turned along with the copy) and texture. All copies of a preset share **one spot** of the texture: the first spray writes the preset's pixels into free space (the texture grows downwards if there is none, with the UV size growing to match), and every copy's faces point there, turned and flipped through their UV so each copy looks like the preset. Later sprays reuse the spot as long as its pixels are unchanged; painting over it changes every copy. `ADD cubes`: copies are named `ADD`, so BlockPatcher joins them to the model and paints them like what they sit on.
 - `Random rotation`: every copy gets a random quarter turn on the surface (half turns for presets that aren't square), so the pattern doesn't repeat. The preview shows the turn the next copy gets.
 - `Random mirror`: mirrors copies at random.
 

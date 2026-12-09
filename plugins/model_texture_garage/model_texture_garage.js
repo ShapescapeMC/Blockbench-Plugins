@@ -3461,7 +3461,8 @@
 			show_grid: true,        // grid lines on the model at the placing grid, while the tool is in hand
 			right_click_delete: true, // right-click (without dragging) deletes the cube under the cursor
 			geo_preset: '',         // Geo preset mode: the preset sprayed
-			geo_place_as: 'add',    // 'add': placed as ADD cubes (BlockPatcher joins and paints them), 'plain': the preset's own names
+			geo_place_as: 'plain',  // 'plain': the preset's own names and texture, 'add': placed as ADD cubes (BlockPatcher joins and paints them)
+			geo_version: 2,
 			geo_rotate: true,       // each copy turned a random quarter turn on the surface
 			geo_mirror: false,      // each copy mirrored at random
 			overlay: 'always'       // coloured boxes on placed ADD / CUTOUT / HOLLOW cubes: 'always', 'tool' (while placing) or 'off'
@@ -3643,10 +3644,18 @@
 			for (const b of boxes) for (let i = 0; i < 3; i++) { min[i] = Math.min(min[i], b.from[i]); max[i] = Math.max(max[i], b.to[i]); }
 			return {
 				w: max[0] - min[0], h: max[1] - min[1], d: max[2] - min[2],
-				cubes: boxes.map(b => ({
-					name: b.name || 'cube', inflate: b.inflate || 0,
-					from: b.from.map((v, i) => v - min[i]), to: b.to.map((v, i) => v - min[i])
-				}))
+				cubes: boxes.map(b => {
+					const c = {
+						name: b.name || 'cube', inflate: b.inflate || 0,
+						from: b.from.map((v, i) => v - min[i]), to: b.to.map((v, i) => v - min[i])
+					};
+					if (b.rotation && (b.rotation[0] || b.rotation[1] || b.rotation[2])) {
+						c.rotation = b.rotation.slice();
+						c.origin = (b.origin || [0, 0, 0]).map((v, i) => v - min[i]);
+					}
+					if (b.faces) c.faces = b.faces; // { key: { w, h, px (base64 RGBA) } | null }
+					return c;
+				})
 			};
 		}
 		// for a face along each axis: the two axes along the face [across, up the face]
@@ -3666,7 +3675,12 @@
 		 * along `normal`: its floor on the face, its up pointing out of it, turned
 		 * `rot` quarter turns and mirrored when `mirror`. Returns [{ name, inflate, from, to }].
 		 */
-		function placePreset(preset, region, normal, rot, mirror) {
+		/**
+		 * How a copy of the preset is laid onto a face: map(p) takes a point in the
+		 * preset (x across, y up, z along) to the model, and M (rows) is the turn
+		 * (and mirror) part of that, for directions.
+		 */
+		function presetTransform(preset, region, normal, rot, mirror) {
 			const a = normal.findIndex(v => v !== 0), out = normal[a] > 0;
 			const [ta, tb] = TANGENTS[a];
 			const W = preset.w, D = preset.d;
@@ -3679,15 +3693,87 @@
 					default: return [u, v];
 				}
 			};
-			return preset.cubes.map(c => {
-				const p1 = turn(c.from[0], c.from[2]), p2 = turn(c.to[0], c.to[2]);
-				const from = [0, 0, 0], to = [0, 0, 0];
-				from[ta] = region.from[ta] + Math.min(p1[0], p2[0]); to[ta] = region.from[ta] + Math.max(p1[0], p2[0]);
-				from[tb] = region.from[tb] + Math.min(p1[1], p2[1]); to[tb] = region.from[tb] + Math.max(p1[1], p2[1]);
-				if (out) { from[a] = region.from[a] + c.from[1]; to[a] = region.from[a] + c.to[1]; }
-				else { from[a] = region.to[a] - c.to[1]; to[a] = region.to[a] - c.from[1]; }
-				return { name: c.name, inflate: c.inflate || 0, from, to };
+			const map = (p) => {
+				const [U, V] = turn(p[0], p[2]);
+				const w = [0, 0, 0];
+				w[ta] = region.from[ta] + U; w[tb] = region.from[tb] + V;
+				w[a] = out ? region.from[a] + p[1] : region.to[a] - p[1];
+				return w;
+			};
+			const o = map([0, 0, 0]);
+			const cols = [[1, 0, 0], [0, 1, 0], [0, 0, 1]].map(e => map(e).map((v, i) => Math.round(v - o[i])));
+			const M = [0, 1, 2].map(r => [cols[0][r], cols[1][r], cols[2][r]]);
+			return { map, M, o };
+		}
+		function placePreset(preset, region, normal, rot, mirror) {
+			const { map } = presetTransform(preset, region, normal, rot, mirror);
+			return preset.cubes.map((c, index) => {
+				const p1 = map(c.from), p2 = map(c.to);
+				return {
+					index, name: c.name, inflate: c.inflate || 0,
+					from: [0, 1, 2].map(i => Math.min(p1[i], p2[i])), to: [0, 1, 2].map(i => Math.max(p1[i], p2[i])),
+					origin: c.origin ? map(c.origin) : null
+				};
 			});
+		}
+		const FACE_AXES_M = {
+			north: { u: [0, 'to', -1], v: [1, 'to', -1] }, south: { u: [0, 'from', 1], v: [1, 'to', -1] },
+			west: { u: [2, 'from', 1], v: [1, 'to', -1] }, east: { u: [2, 'to', -1], v: [1, 'to', -1] },
+			up: { u: [0, 'from', 1], v: [2, 'from', 1] }, down: { u: [0, 'from', 1], v: [2, 'to', -1] }
+		};
+		const FACE_PLANE_M = { north: [2, 'from'], south: [2, 'to'], west: [0, 'from'], east: [0, 'to'], down: [1, 'from'], up: [1, 'to'] };
+		/** A point (s, t, 0..1 across and down the face as its UV runs) on face key of box b. */
+		function facePoint(b, key, s, t) {
+			const ax = FACE_AXES_M[key], pl = FACE_PLANE_M[key];
+			const p = [0, 0, 0];
+			p[pl[0]] = b[pl[1]][pl[0]];
+			p[ax.u[0]] = b[ax.u[1]][ax.u[0]] + ax.u[2] * s * (b.to[ax.u[0]] - b.from[ax.u[0]]);
+			p[ax.v[0]] = b[ax.v[1]][ax.v[0]] + ax.v[2] * t * (b.to[ax.v[0]] - b.from[ax.v[0]]);
+			return p;
+		}
+		/** Where point p lies across face key of box b: [s, t]. */
+		function faceST(b, key, p) {
+			const ax = FACE_AXES_M[key];
+			const e = (x) => (b.to[x[0]] - b.from[x[0]]) || 1;
+			return [x => (p[x[0]] - b[x[1]][x[0]]) * x[2] / e(x)].map(f => [f(ax.u), f(ax.v)])[0];
+		}
+		/** The preset face that ends up as face `key` of a placed copy (M as from presetTransform). */
+		function sourceFace(key, M) {
+			const n = { north: [0, 0, -1], south: [0, 0, 1], west: [-1, 0, 0], east: [1, 0, 0], down: [0, -1, 0], up: [0, 1, 0] };
+			const w = n[key];
+			// M is a turn (and maybe mirror) of the axes: its inverse is its transpose
+			const l = [0, 1, 2].map(i => M[0][i] * w[0] + M[1][i] * w[1] + M[2][i] * w[2]);
+			return Object.keys(n).find(k => n[k].every((v, i) => v === l[i]));
+		}
+		function faceCornersM(uv, rotation) {
+			let c = [[uv[0], uv[1]], [uv[2], uv[1]], [uv[0], uv[3]], [uv[2], uv[3]]];
+			let r = (((rotation || 0) % 360) + 360) % 360;
+			while (r > 0) { c = [c[2], c[0], c[3], c[1]]; r -= 90; }
+			return c;
+		}
+		/** Inverts an affine map that turns axes (from presetTransform) on a point. */
+		function unmap(M, o, w) {
+			const d = [w[0] - o[0], w[1] - o[1], w[2] - o[2]];
+			return [0, 1, 2].map(i => M[0][i] * d[0] + M[1][i] * d[1] + M[2][i] * d[2]);
+		}
+		/**
+		 * UV and UV rotation for face `key` of a placed cube `box`, showing the
+		 * picture of preset face `srcKey` (of preset cube `local`, stored at rect
+		 * [x, y, w, h] in UV units) as it looked on the preset. Returns { uv, rotation }.
+		 */
+		function faceUVFor(box, key, local, srcKey, M, o, rect) {
+			const [X, Y, W, H] = rect;
+			const want = [[0, 0], [1, 0], [0, 1]].map(([s, t]) => {
+				const [ls, lt] = faceST(local, srcKey, unmap(M, o, facePoint(box, key, s, t)));
+				return [X + ls * W, Y + lt * H];
+			});
+			const close = (a, b) => Math.abs(a[0] - b[0]) < 1e-4 && Math.abs(a[1] - b[1]) < 1e-4;
+			for (const rotation of [0, 90, 180, 270]) for (const fx of [false, true]) for (const fy of [false, true]) {
+				const uv = [fx ? X + W : X, fy ? Y + H : Y, fx ? X : X + W, fy ? Y : Y + H];
+				const c = faceCornersM(uv, rotation);
+				if (close(c[0], want[0]) && close(c[1], want[1]) && close(c[2], want[2])) return { uv, rotation };
+			}
+			return { uv: [X, Y, X + W, Y + H], rotation: 0 };
 		}
 		/** A steady pseudo-random number 0..1 for a spot, so the preview and the placed copy agree. */
 		function spotRandom(p, salt) {
@@ -3702,7 +3788,7 @@
 		}
 
 		if (typeof module !== 'undefined' && module.exports) {
-			Object.assign(module.exports, { targetCell, gridOffset, toggledMode, cellsBetween, steppedSize, modeOfName, stackOut, boxGridLines, presetFromBoxes, placePreset, presetRegionSize, spotRandom, FACE_NORMALS, MODELER_DEFAULTS: DEFAULTS });
+			Object.assign(module.exports, { targetCell, gridOffset, toggledMode, cellsBetween, steppedSize, modeOfName, stackOut, boxGridLines, presetFromBoxes, placePreset, presetRegionSize, spotRandom, presetTransform, faceUVFor, sourceFace, faceCornersM, FACE_NORMALS, MODELER_DEFAULTS: DEFAULTS });
 		}
 		if (typeof Plugin === 'undefined') return;
 
@@ -3713,6 +3799,8 @@
 			const stored = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
 			for (const key in DEFAULTS) if (key in stored) settings[key] = stored[key];
 			if (!MODES[settings.mode]) settings.mode = 'add';
+			// presets now carry their own texture: plain cubes keep it (BlockPatcher would repaint ADD cubes)
+			if (!(settings.geo_version >= 2)) { settings.geo_place_as = 'plain'; settings.geo_version = 2; }
 		} catch (e) {}
 		function saveSettings() {
 			try { localStorage.setItem(STORAGE_KEY, JSON.stringify(settings)); } catch (e) {}
@@ -3879,7 +3967,10 @@
 				Blockbench.showQuickMessage('Select the cubes of your preset first, built lying on a floor (facing up)', 2500);
 				return;
 			}
-			const preset = presetFromBoxes(cubes.map(c => ({ name: c.name, from: c.from, to: c.to, inflate: c.inflate })));
+			const preset = presetFromBoxes(cubes.map(c => ({
+				name: c.name, from: c.from, to: c.to, inflate: c.inflate, rotation: c.rotation, origin: c.origin, faces: readCubeFaces(c)
+			})));
+			preset.stamp = String(Date.now());
 			Blockbench.textPrompt('Geo preset name', settings.geo_preset || 'veins', (name) => {
 				name = String(name || '').trim();
 				if (!name) return;
@@ -3892,6 +3983,137 @@
 				Blockbench.showQuickMessage(`Saved "${name}": ${preset.cubes.length} cubes, ${preset.w} × ${preset.d}, ${preset.h} high`, 2500);
 			});
 		}
+		/** The pixels of every face of a cube, each as its face shows them: { key: { w, h, px } | null }. */
+		function readCubeFaces(cube) {
+			const out = {};
+			for (const key of Object.keys(FACE_AXES_M)) {
+				const face = cube.faces[key];
+				const tex = face && face.texture !== null && face.texture !== false && face.getTexture && face.getTexture();
+				if (!tex || !Array.isArray(face.uv)) { out[key] = null; continue; }
+				try {
+					const canvas = tex.canvas || tex.getActiveCanvas().canvas;
+					const fx = canvas.width / tex.getUVWidth(), fy = canvas.height / tex.getUVHeight();
+					const c = faceCornersM(face.uv, face.rotation).map(p => [p[0] * fx, p[1] * fy]);
+					const du = [c[1][0] - c[0][0], c[1][1] - c[0][1]], dv = [c[2][0] - c[0][0], c[2][1] - c[0][1]];
+					const w = Math.max(1, Math.round(Math.hypot(du[0], du[1]))), h = Math.max(1, Math.round(Math.hypot(dv[0], dv[1])));
+					const src = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+					const px = new Uint8Array(w * h * 4);
+					for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+						const s = (i + 0.5) / w, t = (j + 0.5) / h;
+						const x = Math.min(canvas.width - 1, Math.max(0, Math.floor(c[0][0] + s * du[0] + t * dv[0])));
+						const y = Math.min(canvas.height - 1, Math.max(0, Math.floor(c[0][1] + s * du[1] + t * dv[1])));
+						px.set(src.subarray((y * canvas.width + x) * 4, (y * canvas.width + x) * 4 + 4), (j * w + i) * 4);
+					}
+					out[key] = { w, h, px: btoa(String.fromCharCode.apply(null, px)) };
+				} catch (e) { out[key] = null; }
+			}
+			return out;
+		}
+		const presetHasTexture = (preset) => preset.cubes.some(c => c.faces && Object.values(c.faces).some(Boolean));
+		const decodePx = (b64) => { const s = atob(b64), a = new Uint8ClampedArray(s.length); for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i); return a; };
+
+		/*
+		 * The shared spot: every copy of a preset shows the same area of the
+		 * texture. The preset's pixels are written into the texture once, in free
+		 * space (the texture grows if there is none), and kept track of; later
+		 * sprays reuse the spot as long as its pixels are still there.
+		 */
+		const SPOT_KEY = 'block_grid_geo_spots';
+		function loadSpots() { try { return JSON.parse(localStorage.getItem(SPOT_KEY) || '{}') || {}; } catch (e) { return {}; } }
+		function saveSpots(all) { try { localStorage.setItem(SPOT_KEY, JSON.stringify(all)); } catch (e) {} }
+		function presetImages(preset) {
+			const list = [];
+			preset.cubes.forEach((c, i) => { if (c.faces) for (const k in c.faces) if (c.faces[k]) list.push({ id: i + '/' + k, img: c.faces[k] }); });
+			return list;
+		}
+		function spotStillThere(tex, spot, images) {
+			try {
+				const canvas = tex.canvas || tex.getActiveCanvas().canvas;
+				const ctx = canvas.getContext('2d');
+				for (const { id, img } of images) {
+					const r = spot.px[id];
+					if (!r || r[0] + img.w > canvas.width || r[1] + img.h > canvas.height) return false;
+					const have = ctx.getImageData(r[0], r[1], img.w, img.h).data, want = decodePx(img.px);
+					for (let i = 0; i < want.length; i++) if (have[i] !== want[i]) return false;
+				}
+				return true;
+			} catch (e) { return false; }
+		}
+		/** The UV rects ([x, y, w, h] in UV units) of a preset's faces in texture tex, writing them there first if needed. */
+		function ensureSpot(preset, presetName, tex) {
+			const images = presetImages(preset);
+			if (!images.length) return null;
+			const key = tex.uuid + '|' + presetName + '|' + (preset.stamp || '');
+			const spots = loadSpots();
+			let spot = spots[key];
+			if (!spot || !spotStillThere(tex, spot, images)) {
+				spot = writeSpot(tex, images);
+				if (!spot) return null;
+				spots[key] = spot;
+				saveSpots(spots);
+			}
+			const fx = (tex.canvas || tex.getActiveCanvas().canvas).width / tex.getUVWidth();
+			const fy = (tex.canvas || tex.getActiveCanvas().canvas).height / tex.getUVHeight();
+			const rects = {};
+			for (const { id, img } of images) { const r = spot.px[id]; rects[id] = [r[0] / fx, r[1] / fy, img.w / fx, img.h / fy]; }
+			return rects;
+		}
+		function writeSpot(tex, images) {
+			const canvas = tex.canvas || tex.getActiveCanvas().canvas;
+			const W = canvas.width, H = canvas.height;
+			// the faces side by side in one block, wrapping into rows
+			const maxRow = Math.min(W, 256);
+			let x = 0, y = 0, rowH = 0, bw = 0;
+			const local = {};
+			for (const { id, img } of images) {
+				if (x > 0 && x + img.w > maxRow) { y += rowH; x = 0; rowH = 0; }
+				local[id] = [x, y]; x += img.w; bw = Math.max(bw, x); rowH = Math.max(rowH, img.h);
+			}
+			const bh = y + rowH;
+			if (bw > W) return null;
+			// what is taken: every face's UV area, and every pixel that isn't see-through
+			const fx = W / tex.getUVWidth(), fy = H / tex.getUVHeight();
+			const bottom = new Int32Array(W);
+			const data = canvas.getContext('2d').getImageData(0, 0, W, H).data;
+			for (let yy = 0; yy < H; yy++) for (let xx = 0; xx < W; xx++) if (data[(yy * W + xx) * 4 + 3]) bottom[xx] = yy + 1;
+			for (const cube of Cube.all) for (const k in cube.faces) {
+				const f = cube.faces[k];
+				if (!f || !f.getTexture || f.getTexture() !== tex || !Array.isArray(f.uv)) continue;
+				const x0 = Math.max(0, Math.floor(Math.min(f.uv[0], f.uv[2]) * fx)), x1 = Math.min(W, Math.ceil(Math.max(f.uv[0], f.uv[2]) * fx));
+				const y1 = Math.ceil(Math.max(f.uv[1], f.uv[3]) * fy);
+				for (let xx = x0; xx < x1; xx++) bottom[xx] = Math.max(bottom[xx], y1);
+			}
+			// lowest free place, then leftmost
+			let best = null;
+			for (let x0 = 0; x0 + bw <= W; x0++) {
+				let top = 0;
+				for (let xx = x0; xx < x0 + bw; xx++) top = Math.max(top, bottom[xx]);
+				if (!best || top < best.y) best = { x: x0, y: top };
+			}
+			const needH = best.y + bh;
+			tex.edit((cv) => {
+				const ctx = cv.getContext('2d');
+				if (needH > cv.height) {
+					// grow the texture downwards; the UV size grows with it, so every UV keeps its pixels
+					const old = ctx.getImageData(0, 0, cv.width, cv.height);
+					const newH = Math.ceil(needH / 16) * 16;
+					const uvH = tex.getUVHeight() * newH / cv.height;
+					cv.height = newH;
+					ctx.putImageData(old, 0, 0);
+					if (tex.uv_height !== undefined) tex.uv_height = uvH;
+					if (typeof Project !== 'undefined' && Project.texture_height) Project.texture_height = uvH;
+					tex.height = newH;
+				}
+				for (const { id, img } of images) {
+					const [lx, ly] = local[id];
+					ctx.putImageData(new ImageData(decodePx(img.px), img.w, img.h), best.x + lx, best.y + ly);
+				}
+			}, { no_undo: true });
+			const px = {};
+			for (const { id } of images) px[id] = [best.x + local[id][0], best.y + local[id][1]];
+			return { px };
+		}
+
 		function deletePreset(name) {
 			const all = loadGeoPresets();
 			if (!all[name]) return;
@@ -3932,14 +4154,54 @@
 			const mirror = !!settings.geo_mirror && spotRandom(region.from, 2) < 0.5;
 			return placePreset(preset, region, normal, rot, mirror);
 		}
-		/** Places one copy of the preset in a region. Returns the cubes made. */
-		function placeGeo(preset, region, normal, source, faceKey) {
+		/** Is anything already in this spot (more than touching it)? */
+		function spotTaken(region) {
+			return Cube.all.some(c => [0, 1, 2].every(i => Math.min(c.to[i], region.to[i]) - Math.max(c.from[i], region.from[i]) > 1e-6));
+		}
+		/** A preset cube's rotation, turned along with the copy (M as from presetTransform). */
+		function turnedRotation(rotation, M) {
+			if (typeof THREE === 'undefined') return rotation.slice();
+			const order = (typeof Format !== 'undefined' && Format.euler_order) || 'ZYX';
+			const R = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(...rotation.map(d => d * Math.PI / 180), order));
+			const T = new THREE.Matrix4().set(M[0][0], M[0][1], M[0][2], 0, M[1][0], M[1][1], M[1][2], 0, M[2][0], M[2][1], M[2][2], 0, 0, 0, 0, 1);
+			const W = T.clone().multiply(R).multiply(T.clone().transpose());
+			const e = new THREE.Euler().setFromRotationMatrix(W, order);
+			return [e.x, e.y, e.z].map(r => Math.round(r * 180 / Math.PI * 1000) / 1000 || 0);
+		}
+		/** Places one copy of the preset in a region, unless the spot is taken. Returns the cubes made. */
+		function placeGeo(preset, region, normal, source, faceKey, shared) {
+			if (spotTaken(region)) return [];
+			const square = Math.abs(preset.w - preset.d) < 1e-6;
+			const r = spotRandom(region.from, 1);
+			const rot = settings.geo_rotate ? (square ? Math.floor(r * 4) : Math.floor(r * 2) * 2) : 0;
+			const mirror = !!settings.geo_mirror && spotRandom(region.from, 2) < 0.5;
+			const T = presetTransform(preset, region, normal, rot, mirror);
 			const made = [];
-			for (const b of geoBoxes(preset, region, normal)) {
-				const asAdd = settings.geo_place_as !== 'plain';
+			const asAdd = settings.geo_place_as !== 'plain';
+			placePreset(preset, region, normal, rot, mirror).forEach((b) => {
+				const local = preset.cubes[b.index];
 				const cube = makeCube(b, source, faceKey, { name: asAdd ? nameFor('add') : b.name, inflate: asAdd ? 0 : b.inflate });
-				if (cube) made.push(cube);
-			}
+				if (!cube) return;
+				if (local.rotation && b.origin) {
+					cube.extend({ rotation: turnedRotation(local.rotation, T.M), origin: b.origin });
+				}
+				// the preset's own pictures, from the shared spot in the texture
+				if (shared && local.faces) {
+					cube.autouv = 0;
+					for (const key in cube.faces) {
+						const src = sourceFace(key, T.M);
+						const rect = src && shared.rects[b.index + '/' + src];
+						if (rect) {
+							const { uv, rotation } = faceUVFor(b, key, local, src, T.M, T.o, rect);
+							cube.faces[key].extend({ uv, rotation, texture: shared.tex.uuid });
+						} else if (src && local.faces[src] === null) {
+							cube.faces[key].texture = null;
+						}
+					}
+				}
+				Canvas.updateView({ elements: [cube], element_aspects: { transform: true, geometry: true, faces: true, uv: true } });
+				made.push(cube);
+			});
 			return made;
 		}
 
@@ -4122,9 +4384,21 @@
 			const region = geoRegion(hit, preset);
 			const axis = hit.normal.findIndex(v => v !== 0);
 			const size = [0, 1, 2].map(i => region.to[i] - region.from[i]);
-			Undo.initEdit({ outliner: true, elements: [], selection: true });
-			stroke = { geo: true, preset, size, source: hit.cube, face: hit.face, normal: hit.normal.join(','), normalVec: hit.normal.slice(), axis, layer: region.from[axis], start: region.from.slice(), last: region.from.slice(), cubes: [] };
-			stroke.cubes.push(...placeGeo(preset, region, hit.normal, hit.cube, hit.face));
+			// the preset's texture goes to the texture of the face sprayed onto
+			const faceTex = hit.cube.faces[hit.face] && hit.cube.faces[hit.face].getTexture && hit.cube.faces[hit.face].getTexture();
+			const tex = faceTex || (typeof Texture !== 'undefined' && (Texture.selected || Texture.getDefault && Texture.getDefault()));
+			const textured = settings.geo_place_as === 'plain' && presetHasTexture(preset) && tex;
+			const undoAspects = textured
+				? { outliner: true, elements: [], selection: true, textures: [tex], bitmap: true, uv_mode: true }
+				: { outliner: true, elements: [], selection: true };
+			Undo.initEdit(undoAspects);
+			let shared = null;
+			if (textured) {
+				const rects = ensureSpot(preset, settings.geo_preset, tex);
+				if (rects) shared = { tex, rects };
+			}
+			stroke = { geo: true, preset, shared, undoAspects, size, source: hit.cube, face: hit.face, normal: hit.normal.join(','), normalVec: hit.normal.slice(), axis, layer: region.from[axis], start: region.from.slice(), last: region.from.slice(), cubes: [] };
+			stroke.cubes.push(...placeGeo(preset, region, hit.normal, hit.cube, hit.face, shared));
 			window.addEventListener('mouseup', endStroke, true);
 			if (!settings.drag_draw) endStroke();
 		}
@@ -4138,7 +4412,7 @@
 			if (region.from.every((v, i) => v === stroke.last[i])) return;
 			for (const from of cellsBetween(stroke.last, region.from, size.map(v => v || 1), stroke.axis)) {
 				const r = { from, to: from.map((v, i) => v + size[i]) };
-				stroke.cubes.push(...placeGeo(stroke.preset, r, stroke.normalVec, stroke.source, stroke.face));
+				stroke.cubes.push(...placeGeo(stroke.preset, r, stroke.normalVec, stroke.source, stroke.face, stroke.shared));
 			}
 			stroke.last = region.from.slice();
 		}
@@ -4147,6 +4421,7 @@
 			window.removeEventListener('mouseup', endStroke, true);
 			if (!stroke) return;
 			const { cubes } = stroke;
+			const undoAspects = stroke.undoAspects;
 			stroke = null;
 			if (!cubes.length) {
 				if (typeof Undo.cancelEdit === 'function') Undo.cancelEdit(false);
@@ -4156,7 +4431,8 @@
 			cubes.forEach(c => c.select());
 			Canvas.updateView({ elements: cubes, selection: true });
 			const mode = MODES[settings.mode];
-			Undo.finishEdit(cubes.length === 1 ? mode.undo : `${mode.undo} ×${cubes.length}`, { outliner: true, elements: cubes, selection: true });
+			Undo.finishEdit(cubes.length === 1 ? mode.undo : `${mode.undo} ×${cubes.length}`,
+				Object.assign({}, undoAspects || {}, { outliner: true, elements: cubes, selection: true }));
 			cubes.forEach(cube => Blockbench.dispatchEvent('add_cube', { object: cube }));
 			syncPanel();
 		}
@@ -4535,11 +4811,11 @@
 										<i class="material-icons">add_photo_alternate</i><span>Save selection as preset</span>
 									</div>
 								</div>
-								<div class="bgc_row" title="ADD cubes: BlockPatcher joins them to the model and paints them like what they sit on. Plain cubes: they keep the names from the preset.">
+								<div class="bgc_row" title="The preset's cubes and texture: they keep the preset's names, rotations and texture; all copies share one spot of the texture. ADD cubes: BlockPatcher joins them to the model and paints them like what they sit on.">
 									<span>Place as</span>
 									<select :value="geo.place_as" @change="setGeo('geo_place_as', $event.target.value)">
+										<option value="plain">the preset's cubes and texture</option>
 										<option value="add">ADD cubes</option>
-										<option value="plain">plain cubes</option>
 									</select>
 								</div>
 								<div class="bgc_row" title="Turn every copy a random quarter turn on the surface (half turns for presets that aren't square), so the pattern doesn't repeat.">
@@ -6515,7 +6791,7 @@
 		author: 'Shapescape',
 		description: 'Brushes for pixel art edges, highlights, shadows, noise and block cells, a colour reference panel, and a tool to add and cut out cubes on the block grid.',
 		icon: 'garage',
-		version: '1.21.0',
+		version: '1.22.0',
 		min_version: '5.0.0',
 		variant: 'both',
 		onload() {
