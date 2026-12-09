@@ -1037,7 +1037,7 @@
 		 * UV units to texture pixels; offset is where block edges sit on that
 		 * model axis (8 on centred grids for x and z, otherwise 0).
 		 */
-		function faceGridAxis(cube, faceKey, uv, axis, factor, offset, turned) {
+		function faceGridAxis(cube, faceKey, uv, axis, factor, offset, turned, period = 16) {
 			const info = FACE_AXES[faceKey] && FACE_AXES[faceKey][axis];
 			if (!info) return null;
 			// a face turned by 180 degrees starts at the other end and runs the other way
@@ -1049,8 +1049,9 @@
 			if (!extent || a === b) return null;
 			const start = startEnd === 'to' ? cube.to[modelAxis] : cube.from[modelAxis];
 			const unitsPerUV = extent / (b - a);       // signed: negative for mirrored UVs
-			// the nearest block edge at or before the start of the face
-			const edge = Math.floor((start - offset) / 16) * 16 + offset;
+			// the nearest block edge at or before the start of the face; with cells bigger than a
+			// block, the nearest cell edge, so every cube's cells line up with its neighbours'
+			const edge = Math.floor((start - offset) / period) * period + offset;
 			const uvAtEdge = a + (edge - start) / (dir * unitsPerUV);
 			return { anchor: uvAtEdge * factor, block: Math.abs(16 / unitsPerUV) * factor };
 		}
@@ -1084,7 +1085,9 @@
 					if (!(step > 0)) continue;
 					const from = cube.from[a], to = cube.to[a];
 					const off = offset(a);
-					let p = Math.floor((from - off) / 16) * 16 + off;
+					// count from a block edge, or from a cell edge when cells are bigger than a block
+					const period = step > 16 + 1e-6 ? step : 16;
+					let p = Math.floor((from - off) / period) * period + off;
 					let count = 0;
 					for (; p < to - 1e-6 && count < MAX_LINES; p += step) {
 						if (p <= from + 1e-6) continue;
@@ -2324,6 +2327,14 @@
 				if (rot === 0 || rot === 180) {
 					gx = faceGridAxis(element, faceKey, face.uv, 'u', fx, off('u'), rot === 180);
 					gy = faceGridAxis(element, faceKey, face.uv, 'v', fy, off('v'), rot === 180);
+					// a fixed cell bigger than a block: count cells from a multiple of the cell, in model
+					// units, not from the nearest block edge (that made neighbouring cubes' cells disagree)
+					const regrid = (g, axis, f) => {
+						if (!g || auto || !(g.block > 0) || fixed <= g.block + 1e-6) return g;
+						return faceGridAxis(element, faceKey, face.uv, axis, f, off(axis), rot === 180, 16 * fixed / g.block) || g;
+					};
+					gx = regrid(gx, 'u', fx);
+					gy = regrid(gy, 'v', fy);
 				} else {
 					// turned by 90 or 270 degrees: start the grid at the face's corner
 					gx = { anchor: Math.min(face.uv[0], face.uv[2]) * fx, block: 16 };
@@ -6231,7 +6242,7 @@
 		author: 'Shapescape',
 		description: 'Brushes for pixel art edges, highlights, shadows, noise and block cells, a colour reference panel, and a tool to add and cut out cubes on the block grid.',
 		icon: 'garage',
-		version: '1.20.0',
+		version: '1.20.1',
 		min_version: '5.0.0',
 		variant: 'both',
 		onload() {
