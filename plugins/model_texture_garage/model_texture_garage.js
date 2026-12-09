@@ -3723,11 +3723,12 @@
 		function orientPreset(preset, facing) {
 			const R = {
 				up: [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
-				down: [[1, 0, 0], [0, -1, 0], [0, 0, -1]],
+				down: [[-1, 0, 0], [0, -1, 0], [0, 0, 1]],
+				// standing pieces keep their up as the upright z, which goes up the wall
 				north: [[1, 0, 0], [0, 0, -1], [0, 1, 0]],
-				south: [[1, 0, 0], [0, 0, 1], [0, -1, 0]],
-				east: [[0, -1, 0], [1, 0, 0], [0, 0, 1]],
-				west: [[0, 1, 0], [-1, 0, 0], [0, 0, 1]]
+				south: [[-1, 0, 0], [0, 0, 1], [0, 1, 0]],
+				east: [[0, 0, 1], [1, 0, 0], [0, 1, 0]],
+				west: [[0, 0, -1], [-1, 0, 0], [0, 1, 0]]
 			}[facing] || [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
 			const ext = [preset.w, preset.h, preset.d];
 			const turned = R.map(row => row[0] * ext[0] + row[1] * ext[1] + row[2] * ext[2]);
@@ -3763,8 +3764,11 @@
 			const a = normal.findIndex(v => v !== 0), out = normal[a] > 0;
 			const [ta, tb] = TANGENTS[a];
 			const W = preset.w, D = preset.d;
+			// on south, west and down faces the across axis runs the other way:
+			// flip it so copies come out turned, never mirrored
+			const flip = (a === 2) === out;
 			const turn = (u, v) => {
-				if (mirror) u = W - u;
+				if (!!mirror !== flip) u = W - u;
 				switch (((rot % 4) + 4) % 4) {
 					case 1: return [D - v, u];
 					case 2: return [W - u, D - v];
@@ -6992,7 +6996,7 @@
 		author: 'Shapescape',
 		description: 'Brushes for pixel art edges, highlights, shadows, noise and block cells, a colour reference panel, and a tool to add and cut out cubes on the block grid.',
 		icon: 'garage',
-		version: '1.23.1',
+		version: '1.23.2',
 		min_version: '5.0.0',
 		variant: 'both',
 		onload() {
