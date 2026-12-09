@@ -3946,14 +3946,27 @@
 
 		/* --- geo presets --- */
 
+		let presetCache = { raw: null, all: {} };
 		function loadGeoPresets() {
 			try {
-				const all = JSON.parse(localStorage.getItem(GEO_STORAGE_KEY) || '{}');
-				return all && typeof all === 'object' ? all : {};
+				const raw = localStorage.getItem(GEO_STORAGE_KEY) || '{}';
+				if (raw !== presetCache.raw) {
+					const all = JSON.parse(raw);
+					presetCache = { raw, all: all && typeof all === 'object' ? all : {} };
+				}
+				// a copy, so callers can change it and save it back
+				return Object.assign({}, presetCache.all);
 			} catch (e) { return {}; }
 		}
+		/** Saves the presets; false (with a message) when Blockbench's storage for them is full. */
 		function saveGeoPresets(all) {
-			try { localStorage.setItem(GEO_STORAGE_KEY, JSON.stringify(all)); } catch (e) {}
+			try {
+				localStorage.setItem(GEO_STORAGE_KEY, JSON.stringify(all));
+				return true;
+			} catch (e) {
+				Blockbench.showMessageBox({ title: 'Geo preset not saved', message: 'Blockbench has no room left to store geo presets (its storage holds about 5 MB). Delete presets you no longer use, or save smaller pieces, and try again.' });
+				return false;
+			}
 		}
 		function currentPreset() {
 			const all = loadGeoPresets();
@@ -3967,16 +3980,23 @@
 				Blockbench.showQuickMessage('Select the cubes of your preset first, built lying on a floor (facing up)', 2500);
 				return;
 			}
-			const preset = presetFromBoxes(cubes.map(c => ({
-				name: c.name, from: c.from, to: c.to, inflate: c.inflate, rotation: c.rotation, origin: c.origin, faces: readCubeFaces(c)
-			})));
+			const reads = new Map();
+			let preset;
+			try {
+				preset = presetFromBoxes(cubes.map(c => ({
+					name: c.name, from: c.from, to: c.to, inflate: c.inflate, rotation: c.rotation, origin: c.origin, faces: readCubeFaces(c, reads)
+				})));
+			} catch (e) {
+				Blockbench.showMessageBox({ title: 'Geo preset not saved', message: String(e.message || e) });
+				return;
+			}
 			preset.stamp = String(Date.now());
 			Blockbench.textPrompt('Geo preset name', settings.geo_preset || 'veins', (name) => {
 				name = String(name || '').trim();
 				if (!name) return;
 				const all = loadGeoPresets();
 				all[name] = preset;
-				saveGeoPresets(all);
+				if (!saveGeoPresets(all)) return;
 				settings.geo_preset = name;
 				saveSettings();
 				syncPanel();
@@ -3984,8 +4004,9 @@
 			});
 		}
 		/** The pixels of every face of a cube, each as its face shows them: { key: { w, h, px } | null }. */
-		function readCubeFaces(cube) {
+		function readCubeFaces(cube, reads) {
 			const out = {};
+			reads = reads || new Map();
 			for (const key of Object.keys(FACE_AXES_M)) {
 				const face = cube.faces[key];
 				const tex = face && face.texture !== null && face.texture !== false && face.getTexture && face.getTexture();
@@ -3996,7 +4017,9 @@
 					const c = faceCornersM(face.uv, face.rotation).map(p => [p[0] * fx, p[1] * fy]);
 					const du = [c[1][0] - c[0][0], c[1][1] - c[0][1]], dv = [c[2][0] - c[0][0], c[2][1] - c[0][1]];
 					const w = Math.max(1, Math.round(Math.hypot(du[0], du[1]))), h = Math.max(1, Math.round(Math.hypot(dv[0], dv[1])));
-					const src = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+					// the texture is read once per save, not once per face
+					if (!reads.has(canvas)) reads.set(canvas, canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data);
+					const src = reads.get(canvas);
 					const px = new Uint8Array(w * h * 4);
 					for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
 						const s = (i + 0.5) / w, t = (j + 0.5) / h;
@@ -4004,13 +4027,54 @@
 						const y = Math.min(canvas.height - 1, Math.max(0, Math.floor(c[0][1] + s * du[1] + t * dv[1])));
 						px.set(src.subarray((y * canvas.width + x) * 4, (y * canvas.width + x) * 4 + 4), (j * w + i) * 4);
 					}
-					out[key] = { w, h, px: btoa(String.fromCharCode.apply(null, px)) };
-				} catch (e) { out[key] = null; }
+					out[key] = { w, h, px: encodePx(px) };
+				} catch (e) {
+					console.error('Geo preset: could not read face', key, 'of', cube.name, e);
+					throw new Error(`Could not read the ${key} face of "${cube.name}": ${e.message}`);
+				}
 			}
 			return out;
 		}
 		const presetHasTexture = (preset) => preset.cubes.some(c => c.faces && Object.values(c.faces).some(Boolean));
-		const decodePx = (b64) => { const s = atob(b64), a = new Uint8ClampedArray(s.length); for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i); return a; };
+		// bytes <-> base64 in pieces (one call with every byte breaks on big faces)
+		function bytesToB64(bytes) {
+			let out = '';
+			for (let i = 0; i < bytes.length; i += 0x8000) out += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+			return btoa(out);
+		}
+		function b64ToBytes(b64) {
+			const s = atob(b64), a = new Uint8Array(s.length);
+			for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i);
+			return a;
+		}
+		/**
+		 * A face's pixels as text: runs of the same pixel packed ("R:"), which keeps
+		 * pixel art small, or the plain bytes ("B:") when that is shorter.
+		 */
+		function encodePx(px) {
+			const n = px.length / 4, runs = [];
+			const v = new Uint32Array(px.buffer.slice(px.byteOffset, px.byteOffset + px.length));
+			for (let i = 0; i < n;) {
+				let j = i + 1;
+				while (j < n && v[j] === v[i] && j - i < 0xffffffff) j++;
+				runs.push(j - i, v[i]);
+				i = j;
+			}
+			const packed = new Uint32Array(runs);
+			return packed.byteLength < px.length ? 'R:' + bytesToB64(new Uint8Array(packed.buffer)) : 'B:' + bytesToB64(px);
+		}
+		function decodePx(text, w, h) {
+			const out = new Uint8ClampedArray(w * h * 4);
+			if (text.startsWith('R:')) {
+				const bytes = b64ToBytes(text.slice(2));
+				const runs = new Uint32Array(bytes.buffer, 0, bytes.length >> 2), dst = new Uint32Array(out.buffer);
+				let o = 0;
+				for (let i = 0; i + 1 < runs.length; i += 2) { dst.fill(runs[i + 1], o, Math.min(dst.length, o + runs[i])); o += runs[i]; }
+				return out;
+			}
+			out.set(b64ToBytes(text.startsWith('B:') ? text.slice(2) : text).subarray(0, out.length));
+			return out;
+		}
 
 		/*
 		 * The shared spot: every copy of a preset shows the same area of the
@@ -4033,7 +4097,7 @@
 				for (const { id, img } of images) {
 					const r = spot.px[id];
 					if (!r || r[0] + img.w > canvas.width || r[1] + img.h > canvas.height) return false;
-					const have = ctx.getImageData(r[0], r[1], img.w, img.h).data, want = decodePx(img.px);
+					const have = ctx.getImageData(r[0], r[1], img.w, img.h).data, want = decodePx(img.px, img.w, img.h);
 					for (let i = 0; i < want.length; i++) if (have[i] !== want[i]) return false;
 				}
 				return true;
@@ -4071,24 +4135,37 @@
 			}
 			const bh = y + rowH;
 			if (bw > W) return null;
-			// what is taken: every face's UV area, and every pixel that isn't see-through
+			// what is taken: every face's UV area, and every pixel that isn't see-through, in 4 px cells
 			const fx = W / tex.getUVWidth(), fy = H / tex.getUVHeight();
-			const bottom = new Int32Array(W);
+			const C = 4, cw = Math.ceil(W / C), ch = Math.ceil(H / C);
+			const occ = new Uint8Array(cw * ch);
 			const data = canvas.getContext('2d').getImageData(0, 0, W, H).data;
-			for (let yy = 0; yy < H; yy++) for (let xx = 0; xx < W; xx++) if (data[(yy * W + xx) * 4 + 3]) bottom[xx] = yy + 1;
+			for (let yy = 0; yy < H; yy++) for (let xx = 0; xx < W; xx++) if (data[(yy * W + xx) * 4 + 3]) occ[((yy / C) | 0) * cw + ((xx / C) | 0)] = 1;
 			for (const cube of Cube.all) for (const k in cube.faces) {
 				const f = cube.faces[k];
-				if (!f || !f.getTexture || f.getTexture() !== tex || !Array.isArray(f.uv)) continue;
-				const x0 = Math.max(0, Math.floor(Math.min(f.uv[0], f.uv[2]) * fx)), x1 = Math.min(W, Math.ceil(Math.max(f.uv[0], f.uv[2]) * fx));
-				const y1 = Math.ceil(Math.max(f.uv[1], f.uv[3]) * fy);
-				for (let xx = x0; xx < x1; xx++) bottom[xx] = Math.max(bottom[xx], y1);
+				if (!f || f.texture === null || !f.getTexture || f.getTexture() !== tex || !Array.isArray(f.uv)) continue;
+				const x0 = Math.max(0, Math.floor(Math.min(f.uv[0], f.uv[2]) * fx / C)), x1 = Math.min(cw, Math.ceil(Math.max(f.uv[0], f.uv[2]) * fx / C));
+				const y0 = Math.max(0, Math.floor(Math.min(f.uv[1], f.uv[3]) * fy / C)), y1 = Math.min(ch, Math.ceil(Math.max(f.uv[1], f.uv[3]) * fy / C));
+				for (let yy = y0; yy < y1; yy++) occ.fill(1, yy * cw + x0, yy * cw + x1);
 			}
-			// lowest free place, then leftmost
+			// summed areas, so any rectangle can be checked for being free at once
+			const sum = new Int32Array((cw + 1) * (ch + 1));
+			for (let yy = 0; yy < ch; yy++) {
+				let row = 0;
+				for (let xx = 0; xx < cw; xx++) { row += occ[yy * cw + xx]; sum[(yy + 1) * (cw + 1) + xx + 1] = sum[yy * (cw + 1) + xx + 1] + row; }
+			}
+			const bwc = Math.ceil(bw / C), bhc = Math.ceil(bh / C);
 			let best = null;
-			for (let x0 = 0; x0 + bw <= W; x0++) {
-				let top = 0;
-				for (let xx = x0; xx < x0 + bw; xx++) top = Math.max(top, bottom[xx]);
-				if (!best || top < best.y) best = { x: x0, y: top };
+			search:
+			for (let yy = 0; yy + bhc <= ch; yy++) for (let xx = 0; xx + bwc <= cw; xx++) {
+				const used = sum[(yy + bhc) * (cw + 1) + xx + bwc] - sum[yy * (cw + 1) + xx + bwc] - sum[(yy + bhc) * (cw + 1) + xx] + sum[yy * (cw + 1) + xx];
+				if (!used) { best = { x: xx * C, y: yy * C }; break search; }
+			}
+			if (!best) {
+				// no room anywhere: below everything, the texture grows
+				let lowest = 0;
+				for (let i = occ.length - 1; i >= 0; i--) if (occ[i]) { lowest = ((i / cw) | 0) + 1; break; }
+				best = { x: 0, y: lowest * C };
 			}
 			const needH = best.y + bh;
 			tex.edit((cv) => {
@@ -4106,7 +4183,7 @@
 				}
 				for (const { id, img } of images) {
 					const [lx, ly] = local[id];
-					ctx.putImageData(new ImageData(decodePx(img.px), img.w, img.h), best.x + lx, best.y + ly);
+					ctx.putImageData(new ImageData(decodePx(img.px, img.w, img.h), img.w, img.h), best.x + lx, best.y + ly);
 				}
 			}, { no_undo: true });
 			const px = {};
@@ -6805,7 +6882,7 @@
 		author: 'Shapescape',
 		description: 'Brushes for pixel art edges, highlights, shadows, noise and block cells, a colour reference panel, and a tool to add and cut out cubes on the block grid.',
 		icon: 'garage',
-		version: '1.22.1',
+		version: '1.22.2',
 		min_version: '5.0.0',
 		variant: 'both',
 		onload() {
