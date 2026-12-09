@@ -267,8 +267,8 @@ Pick another `Grid` to snap to a different step. Across the face, the cube is ce
 
 `Geo preset` mode sprays a saved piece of geometry, such as a 16 × 16 vein block, rubble or studs, onto the model.
 
-1. Build the piece anywhere in the model, lying on a floor: its bottom is what sits on the face you spray onto, and its up points out of that face.
-2. Select its cubes, pick `Geo preset` in the Block Grid Cube panel and click `Save selection as preset`. Give it a name. The preset keeps the cubes, their names and rotations, and the pixels of every face. Presets are kept in Blockbench and work in every model.
+1. Build the piece anywhere in the model, either lying on a floor or standing like a panel on a wall. Its back (the flat side) is what sits on the face you spray onto, and its front points out of that face.
+2. Select its cubes, pick `Geo preset` in the Block Grid Cube panel and click `Save selection as preset`. Give it a name, and check `Faces`: it says which way the front of the piece points (up, north, south, east, west or down). The plugin guesses it from the thinnest side of the piece, with the flatter side as the back; change it if the guess is wrong. Presets saved before version 1.23.0 count as facing up, so save a standing piece again. The preset keeps the cubes, their names and rotations, and the pixels of every face. Presets are kept in Blockbench and work in every model.
 3. Pick the preset in the list. Hovering a face shows every cube of it where the next copy goes; click to place one, or hold and drag to spray copies along the surface, a whole copy apart. It works on every side: on a wall the piece stands out sideways, underneath it hangs down. The whole spray is one undo step.
 
 A spot that already has something in it (an earlier copy, or any other cube) is skipped, so spraying over the same area twice adds nothing.
@@ -278,6 +278,7 @@ Options:
 - `Place as`: `the preset's cubes and texture` (the default): every cube of a copy is named after the preset with a running number, `veins_1`, `veins_2`, and so on (counting on from the highest number already in the model), so each copy can be found and edited later. Copies keep the preset's rotations (turned along with the copy) and texture. All copies of a preset share **one spot** of the texture: the first spray writes the preset's pixels into free space (the texture grows downwards if there is none, with the UV size growing to match), and every copy's faces point there, turned and flipped through their UV so each copy looks like the preset. Later sprays reuse the spot as long as its pixels are unchanged; painting over it changes every copy. `ADD cubes`: copies are named `ADD`, so BlockPatcher joins them to the model and paints them like what they sit on.
 - `Random rotation`: every copy gets a random quarter turn on the surface (half turns for presets that aren't square), so the pattern doesn't repeat. The preview shows the turn the next copy gets.
 - `Random mirror`: mirrors copies at random.
+- Press `R` while hovering to turn the next copy a quarter turn. The panel shows the current turn; it adds to `Random rotation`.
 
 The `Grid` setting still applies: `Cube size` snaps copies to a grid as big as the preset, a smaller step lets you place them more freely. Hover the trash icon next to a preset to delete it.
 

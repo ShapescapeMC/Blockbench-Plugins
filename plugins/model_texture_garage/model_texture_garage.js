@@ -3465,6 +3465,7 @@
 			geo_version: 2,
 			geo_rotate: true,       // each copy turned a random quarter turn on the surface
 			geo_mirror: false,      // each copy mirrored at random
+			geo_turn: 0,            // quarter turns added to every copy (R while placing)
 			overlay: 'always'       // coloured boxes on placed ADD / CUTOUT / HOLLOW cubes: 'always', 'tool' (while placing) or 'off'
 		};
 		const STORAGE_KEY = 'block_grid_modeler_settings';
@@ -3658,6 +3659,51 @@
 				})
 			};
 		}
+		/*
+		 * Which way a preset faces: the side that should point out of the face it
+		 * is sprayed on. Pieces are built however is handy (lying on a floor, or
+		 * standing on a wall); the thinnest direction is the one they face, and of
+		 * its two sides the flatter one (more cube faces lying on it) is the back.
+		 */
+		const FACINGS = { up: [1, 1], down: [1, -1], south: [2, 1], north: [2, -1], east: [0, 1], west: [0, -1] };
+		function detectFacing(preset) {
+			const ext = [preset.w, preset.h, preset.d];
+			const a = [0, 1, 2].reduce((best, i) => ext[i] < ext[best] - 1e-6 ? i : best, 1);
+			// no clear thin side (a lump): built standing up, the usual way
+			if (ext[a] > 0.75 * Math.min(...[0, 1, 2].filter(i => i !== a).map(i => ext[i]))) return 'up';
+			let low = 0, high = 0;
+			for (const c of preset.cubes) {
+				const o = [0, 1, 2].filter(i => i !== a);
+				const area = (c.to[o[0]] - c.from[o[0]]) * (c.to[o[1]] - c.from[o[1]]);
+				if (Math.abs(c.from[a]) < 1e-6) low += area;
+				if (Math.abs(c.to[a] - ext[a]) < 1e-6) high += area;
+			}
+			// it faces away from its back (the flatter side)
+			const sign = low >= high ? 1 : -1;
+			return Object.keys(FACINGS).find(k => FACINGS[k][0] === a && FACINGS[k][1] === sign);
+		}
+		/**
+		 * Turns a preset (as saved, in model directions) so that `facing` points
+		 * up: the frame every placement starts from. Adds frame { R, o } (from the
+		 * saved coordinates to the upright ones) and sets w, h, d upright.
+		 */
+		function orientPreset(preset, facing) {
+			const R = {
+				up: [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+				down: [[1, 0, 0], [0, -1, 0], [0, 0, -1]],
+				north: [[1, 0, 0], [0, 0, -1], [0, 1, 0]],
+				south: [[1, 0, 0], [0, 0, 1], [0, -1, 0]],
+				east: [[0, -1, 0], [1, 0, 0], [0, 0, 1]],
+				west: [[0, 1, 0], [-1, 0, 0], [0, 0, 1]]
+			}[facing] || [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+			const ext = [preset.w, preset.h, preset.d];
+			const turned = R.map(row => row[0] * ext[0] + row[1] * ext[1] + row[2] * ext[2]);
+			const o = turned.map(v => v < 0 ? -v : 0);
+			preset.frame = { R, o, facing };
+			preset.w = Math.abs(turned[0]); preset.h = Math.abs(turned[1]); preset.d = Math.abs(turned[2]);
+			return preset;
+		}
+
 		// for a face along each axis: the two axes along the face [across, up the face]
 		const TANGENTS = { 0: [2, 1], 1: [0, 2], 2: [0, 1] };
 		/** The box a preset takes on a face along `normal`, turned `rot` quarter turns: [x, y, z] sizes. */
@@ -3693,7 +3739,10 @@
 					default: return [u, v];
 				}
 			};
-			const map = (p) => {
+			const F = preset.frame;
+			const upright = F ? (p) => [0, 1, 2].map(r => F.R[r][0] * p[0] + F.R[r][1] * p[1] + F.R[r][2] * p[2] + F.o[r]) : (p) => p;
+			const map = (q) => {
+				const p = upright(q);
 				const [U, V] = turn(p[0], p[2]);
 				const w = [0, 0, 0];
 				w[ta] = region.from[ta] + U; w[tb] = region.from[tb] + V;
@@ -3788,7 +3837,7 @@
 		}
 
 		if (typeof module !== 'undefined' && module.exports) {
-			Object.assign(module.exports, { targetCell, gridOffset, toggledMode, cellsBetween, steppedSize, modeOfName, stackOut, boxGridLines, presetFromBoxes, placePreset, presetRegionSize, spotRandom, presetTransform, faceUVFor, sourceFace, faceCornersM, FACE_NORMALS, MODELER_DEFAULTS: DEFAULTS });
+			Object.assign(module.exports, { targetCell, gridOffset, toggledMode, cellsBetween, steppedSize, modeOfName, stackOut, boxGridLines, presetFromBoxes, placePreset, presetRegionSize, spotRandom, presetTransform, faceUVFor, sourceFace, faceCornersM, detectFacing, orientPreset, FACE_NORMALS, MODELER_DEFAULTS: DEFAULTS });
 		}
 		if (typeof Plugin === 'undefined') return;
 
@@ -3991,17 +4040,30 @@
 				return;
 			}
 			preset.stamp = String(Date.now());
-			Blockbench.textPrompt('Geo preset name', settings.geo_preset || 'veins', (name) => {
-				name = String(name || '').trim();
+			const detected = detectFacing(preset);
+			const facingNames = { up: 'Up (built lying on a floor)', down: 'Down (built hanging from a ceiling)', north: 'North (built on a wall, facing north)', south: 'South (built on a wall, facing south)', east: 'East (built on a wall, facing east)', west: 'West (built on a wall, facing west)' };
+			new Dialog({
+				id: 'geo_preset_save',
+				title: 'Save geo preset',
+				width: 420,
+				form: {
+					name: { label: 'Name', type: 'text', value: settings.geo_preset || 'veins' },
+					facing: { label: 'Faces', type: 'select', value: detected, options: facingNames },
+					_info: { type: 'info', text: 'The side that points out of a face when you spray. Detected from the piece: ' + facingNames[detected] + '.' }
+				},
+				onConfirm(result) { save(String(result.name || '').trim(), result.facing); }
+			}).show();
+			function save(name, facing) {
 				if (!name) return;
+				orientPreset(preset, facing || detected);
 				const all = loadGeoPresets();
 				all[name] = preset;
 				if (!saveGeoPresets(all)) return;
 				settings.geo_preset = name;
 				saveSettings();
 				syncPanel();
-				Blockbench.showQuickMessage(`Saved "${name}": ${preset.cubes.length} cubes, ${preset.w} × ${preset.d}, ${preset.h} high`, 2500);
-			});
+				Blockbench.showQuickMessage(`Saved "${name}": ${preset.cubes.length} cubes, ${preset.w} × ${preset.d}, ${preset.h} high, facing ${preset.frame.facing}`, 2500);
+			}
 		}
 		/** The pixels of every face of a cube, each as its face shows them: { key: { w, h, px } | null }. */
 		function readCubeFaces(cube, reads) {
@@ -4218,17 +4280,22 @@
 			const centred = typeof Format !== 'undefined' && !!Format.centered_grid;
 			const a = hit.normal.findIndex(v => v !== 0);
 			const facePlane = typeof hit.facePlane === 'number' ? hit.facePlane : (hit.normal[a] > 0 ? hit.cube.to[a] : hit.cube.from[a]);
-			const size = presetRegionSize(preset, hit.normal, 0);
+			const size = presetRegionSize(preset, hit.normal, (settings.geo_turn | 0) % 2);
 			const g = Number(settings.grid);
 			const grid = settings.grid === 'size' || !g ? size.map(v => Math.max(1, v)) : [g, g, g];
 			return targetCell(hit.point, hit.normal, size, 'geo', centred, facePlane, grid);
 		}
 		/** The preset's cubes in a region, turned and mirrored the way that spot always gets. */
-		function geoBoxes(preset, region, normal) {
+		/** The turn and mirror a copy gets at a spot: R's turns, plus a random one when that is on. */
+		function copyTurn(preset, region) {
 			const square = Math.abs(preset.w - preset.d) < 1e-6;
 			const r = spotRandom(region.from, 1);
-			const rot = settings.geo_rotate ? (square ? Math.floor(r * 4) : Math.floor(r * 2) * 2) : 0;
-			const mirror = !!settings.geo_mirror && spotRandom(region.from, 2) < 0.5;
+			// presets that aren't square only take half turns at random, so they keep the size R gave them
+			const random = settings.geo_rotate ? (square ? Math.floor(r * 4) : Math.floor(r * 2) * 2) : 0;
+			return { rot: ((settings.geo_turn | 0) + random) % 4, mirror: !!settings.geo_mirror && spotRandom(region.from, 2) < 0.5 };
+		}
+		function geoBoxes(preset, region, normal) {
+			const { rot, mirror } = copyTurn(preset, region);
 			return placePreset(preset, region, normal, rot, mirror);
 		}
 		/** Is anything already in this spot (more than touching it)? */
@@ -4262,10 +4329,7 @@
 			// every cube of this copy is called <preset>_<n>, so each copy can be found and edited later
 			const base = copyBaseName(settings.geo_preset);
 			const copyName = base + '_' + nextCopyNumber(base);
-			const square = Math.abs(preset.w - preset.d) < 1e-6;
-			const r = spotRandom(region.from, 1);
-			const rot = settings.geo_rotate ? (square ? Math.floor(r * 4) : Math.floor(r * 2) * 2) : 0;
-			const mirror = !!settings.geo_mirror && spotRandom(region.from, 2) < 0.5;
+			const { rot, mirror } = copyTurn(preset, region);
 			const T = presetTransform(preset, region, normal, rot, mirror);
 			const made = [];
 			const asAdd = settings.geo_place_as !== 'plain';
@@ -4566,8 +4630,20 @@
 		 * tool; with any other tool, X does what it always does.
 		 */
 		function onKeyDown(event) {
-			if (!settings.x_toggles || !tool || Toolbox.selected !== tool) return;
+			if (!tool || Toolbox.selected !== tool) return;
 			if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || isTyping(event)) return;
+			// R turns the next geo preset copy a quarter turn
+			if ((event.key === 'r' || event.key === 'R') && settings.mode === 'geo') {
+				event.preventDefault();
+				event.stopImmediatePropagation();
+				settings.geo_turn = ((settings.geo_turn | 0) + 1) % 4;
+				saveSettings();
+				clearPreview();
+				if (lastHover) showPreview(lastHover);
+				Blockbench.showQuickMessage('Turned ' + (settings.geo_turn * 90) + '°', 700);
+				return;
+			}
+			if (!settings.x_toggles) return;
 			if (event.key !== 'x' && event.key !== 'X') return;
 			event.preventDefault();
 			event.stopImmediatePropagation();
@@ -4794,7 +4870,7 @@
 				const p = presets[name];
 				return { name, info: `${p.cubes.length} cubes, ${p.w} × ${p.d}, ${p.h} high` };
 			});
-			vue.geo = { preset: settings.geo_preset, place_as: settings.geo_place_as || 'add', rotate: !!settings.geo_rotate, mirror: !!settings.geo_mirror };
+			vue.geo = { preset: settings.geo_preset, place_as: settings.geo_place_as || 'add', rotate: !!settings.geo_rotate, mirror: !!settings.geo_mirror, turn: settings.geo_turn | 0 };
 			try { vue.counts = countByName(); } catch (e) {}
 		}
 
@@ -4832,7 +4908,7 @@
 							show_grid: !!settings.show_grid,
 							counts: { add: 0, cutout: 0, hollow: 0 },
 							geo_presets: [],
-							geo: { preset: settings.geo_preset, place_as: settings.geo_place_as || 'add', rotate: !!settings.geo_rotate, mirror: !!settings.geo_mirror }
+							geo: { preset: settings.geo_preset, place_as: settings.geo_place_as || 'add', rotate: !!settings.geo_rotate, mirror: !!settings.geo_mirror, turn: settings.geo_turn | 0 }
 						};
 					},
 					computed: {
@@ -4909,6 +4985,7 @@
 										<option value="add">ADD cubes</option>
 									</select>
 								</div>
+								<p class="bgc_hint">R turns the next copy a quarter turn ({{ geo.turn * 90 }}° now).</p>
 								<div class="bgc_row" title="Turn every copy a random quarter turn on the surface (half turns for presets that aren't square), so the pattern doesn't repeat.">
 									<input type="checkbox" :checked="geo.rotate" @change="setGeo('geo_rotate', $event.target.checked)"><span>Random rotation</span>
 								</div>
@@ -6882,7 +6959,7 @@
 		author: 'Shapescape',
 		description: 'Brushes for pixel art edges, highlights, shadows, noise and block cells, a colour reference panel, and a tool to add and cut out cubes on the block grid.',
 		icon: 'garage',
-		version: '1.22.2',
+		version: '1.23.0',
 		min_version: '5.0.0',
 		variant: 'both',
 		onload() {
