@@ -244,7 +244,7 @@ While the tool is in hand, its panel shows on the right with everything you need
 - `Names`: what each kind of cube is called, for your build script, with how many there are in the model. Names are always written in capitals.
 - `Inflate`: how much Cut out and Hollow cubes are inflated, 0.025 by default.
 - `Hold to draw a line of cubes`: on by default, see above.
-- `Right-click deletes placed ADD, CUTOUT and HOLLOW cubes`: on by default. A right-click on one of those deletes it (one undo step) instead of opening the menu, also when it sits inside the model where the overlay shows it. Other cubes are never deleted this way: right-clicking them opens the menu as usual. A right-drag still pans the view.
+- `Right-click deletes placed ADD, CUTOUT and HOLLOW cubes and geo preset copies`: on by default. A right-click on one of those deletes it (one undo step; a geo preset copy goes as a whole) instead of opening the menu, also when it sits inside the model where the overlay shows it. Other cubes are never deleted this way: right-clicking them opens the menu as usual. A right-drag still pans the view.
 - `Show placed cubes`: a see-through box in the mode's colour (green, red, blue) over every `ADD`, `CUTOUT` and `HOLLOW` cube, drawn on top of the model, so cubes placed inside it stay easy to find. `always` (the default), `while placing` (only with the tool in hand) or `off`. Not shown in the BlockPatcher preview.
 
 The mode and the standard sizes are also in the tool bar at the top, and the names and inflate under `Tools -> Block Grid Cube Settings`.
@@ -280,6 +280,9 @@ Options:
 - `Place as`: `the preset's cubes and texture` (the default): every cube of a copy is named after the preset with a running number, `veins_1`, `veins_2`, and so on (counting on from the highest number already in the model), so each copy can be found and edited later. Copies keep the preset's rotations (turned along with the copy) and texture. All copies of a preset share **one spot** of the texture: the first spray writes the preset's pixels into free space (the texture grows downwards if there is none, with the UV size growing to match), and every copy's faces point there, turned and flipped through their UV so each copy looks like the preset. Later sprays reuse the spot as long as its pixels are unchanged; painting over it changes every copy. `ADD cubes`: copies are named `ADD`, so BlockPatcher joins them to the model and paints them like what they sit on.
 - `Random rotation`: every copy gets a random quarter turn on the surface (half turns for presets that aren't square), so the pattern doesn't repeat. The preview shows the turn the next copy gets.
 - `Random mirror`: mirrors copies at random.
+- `Outline placed copies`: an orange outline over every placed copy of a saved preset, drawn on top of the model so copies are easy to find. On by default; untick it to hide the outlines. It works on its own, whatever `Show placed cubes` is set to.
+
+Right-click a copy (without dragging) to remove it. The whole copy goes, all its cubes at once, in one undo step. Other cubes are never removed this way, and right-drag still pans the view. This uses the same `Right-click deletes ...` tick as ADD, CUTOUT and HOLLOW cubes. A copy is recognised by its name (`veins_1`, `veins_2`, ...), so a copy you rename, or whose preset you delete, is treated as a normal cube.
 - Press `R` while hovering to turn the next copy a quarter turn. The panel shows the current turn; it adds to `Random rotation`.
 
 The `Grid` setting still applies: `Cube size` snaps copies to a grid as big as the preset, a smaller step lets you place them more freely. Hover the trash icon next to a preset to delete it.

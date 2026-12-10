@@ -3465,6 +3465,7 @@
 			geo_version: 2,
 			geo_rotate: true,       // each copy turned a random quarter turn on the surface
 			geo_mirror: false,      // each copy mirrored at random
+			geo_outline: true,      // orange outline over placed geo preset copies
 			geo_turn: 0,            // quarter turns added to every copy (R while placing)
 			overlay: 'always'       // coloured boxes on placed ADD / CUTOUT / HOLLOW cubes: 'always', 'tool' (while placing) or 'off'
 		};
@@ -4738,6 +4739,14 @@
 
 		/* --- overlay: placed ADD / CUTOUT / HOLLOW cubes stay visible --- */
 
+		/** The names copies of the saved presets get (veins_1, veins_2, ...): a test for a cube name. */
+		function geoCopyTest() {
+			const bases = Object.keys(loadGeoPresets()).map(copyBaseName);
+			if (!bases.length) return () => false;
+			const re = new RegExp('^(' + bases.map(b => b.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')_\\d+$');
+			return (name) => re.test(String(name || ''));
+		}
+
 		const overlays = [];
 		const overlayMaterials = {};
 		function overlayMaterial(mode, fill) {
@@ -4757,7 +4766,7 @@
 			overlays.length = 0;
 		}
 		function overlayWanted() {
-			if (settings.overlay === 'off' || typeof Project === 'undefined' || !Project || !Modes.edit) return false;
+			if ((settings.overlay === 'off' && settings.geo_outline === false) || typeof Project === 'undefined' || !Project || !Modes.edit) return false;
 			if (Project.block_patcher_preview) return false;
 			return settings.overlay === 'always' || (tool && Toolbox.selected === tool);
 		}
@@ -4770,8 +4779,10 @@
 			drawBlockGrid();
 			if (!overlayWanted()) return;
 			const names = { add: nameFor('add'), cutout: nameFor('cutout'), hollow: nameFor('hollow') };
+			const isCopy = settings.geo_outline !== false ? geoCopyTest() : () => false;
+			const patchBoxes = settings.overlay !== 'off';
 			for (const cube of Cube.all) {
-				const mode = modeOfName(cube.name, names);
+				const mode = (patchBoxes && modeOfName(cube.name, names)) || (isCopy(cube.name) ? 'geo' : null);
 				if (!mode || !cube.mesh || cube.visibility === false) continue;
 				const grow = (Number(cube.inflate) || 0) + 0.05;
 				const size = [0, 1, 2].map(a => Math.max(0.01, cube.to[a] - cube.from[a] + grow * 2));
@@ -4844,10 +4855,12 @@
 		function patchCubeAt(data) {
 			if (!data || !data.intersects) return null;
 			const names = { add: nameFor('add'), cutout: nameFor('cutout'), hollow: nameFor('hollow') };
+			const isCopy = geoCopyTest();
 			for (const intersect of data.intersects) {
 				const obj = intersect.object;
 				const cube = obj && obj.isElement ? OutlinerNode.uuids[obj.name] : null;
 				if (cube instanceof Cube && modeOfName(cube.name, names)) return cube;
+				if (cube instanceof Cube && isCopy(cube.name)) return cube;
 			}
 			return null;
 		}
@@ -4872,9 +4885,11 @@
 			event.preventDefault();
 			setTimeout(() => {
 				if (!cube.parent && !Outliner.elements.includes(cube)) return;
-				Undo.initEdit({ elements: [cube], outliner: true, selection: true });
-				cube.remove();
-				Undo.finishEdit('Delete ' + cube.name + ' cube', { elements: [], outliner: true, selection: true });
+				// a geo preset copy goes as a whole: all its cubes share its name
+				const gone = geoCopyTest()(cube.name) ? Cube.all.filter(c => c.name === cube.name) : [cube];
+				Undo.initEdit({ elements: gone, outliner: true, selection: true });
+				gone.forEach(c => c.remove());
+				Undo.finishEdit('Delete ' + cube.name + (gone.length > 1 ? '' : ' cube'), { elements: [], outliner: true, selection: true });
 				clearPreview();
 				lastHover = null;
 				queueOverlay();
@@ -4949,6 +4964,7 @@
 			vue.drag_draw = settings.drag_draw;
 			vue.overlay = settings.overlay || 'always';
 			vue.right_click_delete = settings.right_click_delete !== false;
+			vue.geo_outline = settings.geo_outline !== false;
 			vue.show_grid = !!settings.show_grid;
 			const presets = loadGeoPresets();
 			vue.geo_presets = Object.keys(presets).sort().map(name => {
@@ -4990,6 +5006,7 @@
 							drag_draw: settings.drag_draw,
 							overlay: settings.overlay || 'always',
 							right_click_delete: settings.right_click_delete !== false,
+							geo_outline: settings.geo_outline !== false,
 							show_grid: !!settings.show_grid,
 							counts: { add: 0, cutout: 0, hollow: 0 },
 							geo_presets: [],
@@ -5011,6 +5028,7 @@
 						setOverlay(value) { setOverlay(value); },
 						setShowGrid(value) { settings.show_grid = !!value; saveSettings(); queueOverlay(); syncPanel(); },
 						setRightDelete(value) { settings.right_click_delete = !!value; saveSettings(); syncPanel(); },
+						setGeoOutline(value) { settings.geo_outline = !!value; saveSettings(); updateOverlay(); syncPanel(); },
 						setGrid(value) { setGrid(value); },
 						setName(mode, value) {
 							settings[mode + '_name'] = String(value || DEFAULTS[mode + '_name']).toUpperCase().trim() || DEFAULTS[mode + '_name'];
@@ -5056,7 +5074,7 @@
 										<span class="bgc_subtle">{{ p.info }}</span>
 										<i class="material-icons bgc_preset_delete" title="Delete this preset" @click.stop="deletePreset(p.name)">delete</i>
 									</div>
-									<p class="bgc_hint" v-if="!geo_presets.length">No geo presets yet. Build a piece lying on a floor (facing up), for example a 16 × 16 vein block, select its cubes and save it.</p>
+									<p class="bgc_hint" v-if="!geo_presets.length">No geo presets yet. Build a piece, for example a 16 × 16 vein block lying flat or standing like a panel, select its cubes and save it.</p>
 								</div>
 								<div class="bgc_buttons">
 									<div class="bgc_button" @click="savePreset()" title="Save the selected cubes as a geo preset. Build it lying on a floor: its bottom sits on the face you spray onto, and its up points out of it.">
@@ -5076,6 +5094,9 @@
 								</div>
 								<div class="bgc_row" title="Mirror copies at random.">
 									<input type="checkbox" :checked="geo.mirror" @change="setGeo('geo_mirror', $event.target.checked)"><span>Random mirror</span>
+								</div>
+								<div class="bgc_row" title="An orange outline over every placed copy of a saved preset (veins_1, veins_2, ...), drawn on top of the model, so copies are easy to find. Right-click a copy to remove the whole copy.">
+									<input type="checkbox" :checked="geo_outline" @change="setGeoOutline($event.target.checked)"><span>Outline placed copies</span>
 								</div>
 							</template>
 
@@ -5131,9 +5152,9 @@
 								<input type="checkbox" :checked="drag_draw" @change="setDrag($event.target.checked)">
 								<span>Hold to draw a line of cubes</span>
 							</div>
-							<div class="bgc_row" title="Right-click an ADD, CUTOUT or HOLLOW cube (without dragging) to delete it. Other cubes are never deleted this way. Right-drag still pans the view.">
+							<div class="bgc_row" title="Right-click an ADD, CUTOUT or HOLLOW cube or a geo preset copy (without dragging) to delete it; a copy goes as a whole. Other cubes are never deleted this way. Right-drag still pans the view.">
 								<input type="checkbox" :checked="right_click_delete" @change="setRightDelete($event.target.checked)">
-								<span>Right-click deletes placed ADD, CUTOUT and HOLLOW cubes</span>
+								<span>Right-click deletes placed ADD, CUTOUT and HOLLOW cubes and geo preset copies</span>
 							</div>
 							<div class="bgc_row" title="A see-through box in each mode's colour over placed cubes, drawn on top of the model, so cut-out and hollow cubes inside it stay easy to find">
 								<span>Show placed cubes</span>
@@ -7044,7 +7065,7 @@
 		author: 'Shapescape',
 		description: 'Brushes for pixel art edges, highlights, shadows, noise and block cells, a colour reference panel, and a tool to add and cut out cubes on the block grid.',
 		icon: 'garage',
-		version: '1.24.0',
+		version: '1.25.0',
 		min_version: '5.0.0',
 		variant: 'both',
 		onload() {
