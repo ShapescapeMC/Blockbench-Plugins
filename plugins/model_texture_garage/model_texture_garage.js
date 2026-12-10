@@ -3646,6 +3646,7 @@
 			for (const b of boxes) for (let i = 0; i < 3; i++) { min[i] = Math.min(min[i], b.from[i]); max[i] = Math.max(max[i], b.to[i]); }
 			return {
 				w: max[0] - min[0], h: max[1] - min[1], d: max[2] - min[2],
+				at: min.slice(), // where the piece was built, in the model
 				cubes: boxes.map(b => {
 					const c = {
 						name: b.name || 'cube', inflate: b.inflate || 0,
@@ -3759,6 +3760,44 @@
 				v = yawStep(v);
 			}
 			return 0;
+		}
+		/*
+		 * Where a standing piece sat next to the block it was built against (the
+		 * block cell right behind its back, on the block grid; for a piece built
+		 * next to the centre block, that block). A copy keeps exactly that place
+		 * next to the block it is sprayed on, turned around Y with it: a piece
+		 * built 1 pixel off its block stays 1 pixel off the wall.
+		 */
+		function anchorBlock(preset, centred) {
+			if (!standingPreset(preset) || !preset.at) return null;
+			const e = savedSize(preset), off = gridOffset(centred);
+			const f = FACINGS[preset.frame.facing];
+			const line = (v, i) => Math.round((v - off[i]) / 16) * 16 + off[i];
+			const block = [0, 0, 0];
+			for (let i = 0; i < 3; i++) {
+				if (i === f[0]) {
+					// the block's face nearest the piece's back
+					// (halfway between two grid lines, the block behind it, not the one around it)
+					const back = f[1] > 0 ? preset.at[i] : preset.at[i] + e[i];
+					const t = (back - off[i]) / 16;
+					const face = (f[1] > 0 ? Math.ceil(t - 0.5) : Math.floor(t + 0.5)) * 16 + off[i];
+					block[i] = f[1] > 0 ? face - 16 : face;
+				} else block[i] = line(preset.at[i], i);
+			}
+			return block; // its low corner, in model coordinates
+		}
+		/**
+		 * The box a copy of an anchored standing preset takes, for the block cell
+		 * whose low corner is `cell`: the piece turned `k` quarter turns around Y
+		 * about the block's centre, kept where it sat next to its block.
+		 */
+		function anchoredRegion(preset, block, cell, k) {
+			const e = savedSize(preset);
+			const lo = [0, 1, 2].map(i => preset.at[i] - block[i] - 8), hi = lo.map((v, i) => v + e[i]);
+			const corners = [0, 1, 2, 3].map(n => { let p = [n & 1 ? hi[0] : lo[0], lo[1], n & 2 ? hi[2] : lo[2]]; for (let i = 0; i < k; i++) p = yawStep(p); return p; });
+			const from = [0, 1, 2].map(i => i === 1 ? cell[1] + 8 + lo[1] : cell[i] + 8 + Math.min(...corners.map(c => c[i])));
+			const size = k % 2 ? [e[2], e[1], e[0]] : e;
+			return { from, to: from.map((v, i) => v + size[i]) };
 		}
 		function savedSize(preset) {
 			const e = [0, 0, 0];
@@ -3922,7 +3961,7 @@
 		}
 
 		if (typeof module !== 'undefined' && module.exports) {
-			Object.assign(module.exports, { targetCell, gridOffset, toggledMode, cellsBetween, steppedSize, modeOfName, stackOut, boxGridLines, presetFromBoxes, placePreset, presetRegionSize, spotRandom, presetTransform, faceUVFor, sourceFace, faceCornersM, detectFacing, orientPreset, FACE_NORMALS, MODELER_DEFAULTS: DEFAULTS });
+			Object.assign(module.exports, { targetCell, gridOffset, toggledMode, cellsBetween, steppedSize, modeOfName, stackOut, boxGridLines, presetFromBoxes, placePreset, presetRegionSize, spotRandom, presetTransform, faceUVFor, sourceFace, faceCornersM, detectFacing, orientPreset, anchorBlock, anchoredRegion, yawTurns, FACE_NORMALS, MODELER_DEFAULTS: DEFAULTS });
 		}
 		if (typeof Plugin === 'undefined') return;
 
@@ -4111,7 +4150,7 @@
 		function saveSelectionAsPreset() {
 			const cubes = (typeof Cube !== 'undefined' && Cube.selected) ? Cube.selected.slice() : [];
 			if (!cubes.length) {
-				Blockbench.showQuickMessage('Select the cubes of your preset first, built lying on a floor (facing up)', 2500);
+				Blockbench.showQuickMessage('Select the cubes of your preset first', 2500);
 				return;
 			}
 			const reads = new Map();
@@ -4365,6 +4404,19 @@
 			const centred = typeof Format !== 'undefined' && !!Format.centered_grid;
 			const a = hit.normal.findIndex(v => v !== 0);
 			const facePlane = typeof hit.facePlane === 'number' ? hit.facePlane : (hit.normal[a] > 0 ? hit.cube.to[a] : hit.cube.from[a]);
+			const block = anchorBlock(preset, centred);
+			if (block) {
+				// the block cell under the cursor, just behind the face, on the grid
+				const g = Number(settings.grid) || 16, off = gridOffset(centred);
+				const cell = [0, 1, 2].map(i => {
+					// on a wall the block is the wall's; on top (or underneath) one stands on it (hangs from it)
+					if (i === a) return a === 1 ? (hit.normal[1] > 0 ? facePlane : facePlane - 16) : (hit.normal[a] > 0 ? facePlane - 16 : facePlane);
+					return Math.round((hit.point[i] - 8 - off[i]) / g) * g + off[i];
+				});
+				const region = anchoredRegion(preset, block, cell, yawTurns(preset, hit.normal, settings.geo_turn | 0));
+				region.plane = facePlane;
+				return region;
+			}
 			const size = presetRegionSize(preset, hit.normal, (settings.geo_turn | 0) % 2);
 			const g = Number(settings.grid);
 			const grid = settings.grid === 'size' || !g ? size.map(v => Math.max(1, v)) : [g, g, g];
@@ -4385,8 +4437,15 @@
 			return placePreset(preset, region, normal, rot, mirror);
 		}
 		/** Is anything already in this spot (more than touching it)? */
-		function spotTaken(region) {
-			return Cube.all.some(c => [0, 1, 2].every(i => Math.min(c.to[i], region.to[i]) - Math.max(c.from[i], region.from[i]) > 1e-6));
+		function spotTaken(region, normal) {
+			let r = region;
+			if (typeof region.plane === 'number' && normal) {
+				const a = normal.findIndex(v => v !== 0);
+				r = { from: region.from.slice(), to: region.to.slice() };
+				if (normal[a] > 0) r.from[a] = Math.max(r.from[a], region.plane); else r.to[a] = Math.min(r.to[a], region.plane);
+				if (r.to[a] - r.from[a] < 1e-6) return false;
+			}
+			return Cube.all.some(c => [0, 1, 2].every(i => Math.min(c.to[i], r.to[i]) - Math.max(c.from[i], r.from[i]) > 1e-6));
 		}
 		/** A preset cube's rotation, turned along with the copy (M as from presetTransform). */
 		function turnedRotation(rotation, M) {
@@ -4411,7 +4470,7 @@
 		}
 		/** Places one copy of the preset in a region, unless the spot is taken. Returns the cubes made. */
 		function placeGeo(preset, region, normal, source, faceKey, shared) {
-			if (spotTaken(region)) return [];
+			if (spotTaken(region, normal)) return [];
 			// every cube of this copy is called <preset>_<n>, so each copy can be found and edited later
 			const base = copyBaseName(settings.geo_preset);
 			const copyName = base + '_' + nextCopyNumber(base);
@@ -4652,7 +4711,7 @@
 			}
 			if (region.from.every((v, i) => v === stroke.last[i])) return;
 			for (const from of cellsBetween(stroke.last, region.from, size.map(v => v || 1), stroke.axis)) {
-				const r = { from, to: from.map((v, i) => v + size[i]) };
+				const r = { from, to: from.map((v, i) => v + size[i]), plane: region.plane };
 				stroke.cubes.push(...placeGeo(stroke.preset, r, stroke.normalVec, stroke.source, stroke.face, stroke.shared));
 			}
 			stroke.last = region.from.slice();
@@ -7065,7 +7124,7 @@
 		author: 'Shapescape',
 		description: 'Brushes for pixel art edges, highlights, shadows, noise and block cells, a colour reference panel, and a tool to add and cut out cubes on the block grid.',
 		icon: 'garage',
-		version: '1.25.0',
+		version: '1.26.0',
 		min_version: '5.0.0',
 		variant: 'both',
 		onload() {
