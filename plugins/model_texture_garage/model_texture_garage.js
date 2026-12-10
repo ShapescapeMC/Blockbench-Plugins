@@ -4502,10 +4502,12 @@
 				Canvas.updateView({ elements: [cube], element_aspects: { transform: true, geometry: true, faces: true, uv: true } });
 				made.push(cube);
 			});
+			if (made.length && !asAdd) addPendingCopy(copyName);
 			return made;
 		}
 
 		let lastHover = null;
+		let pendingProperty = null;
 
 		function clearPreview() {
 			if (!preview) return;
@@ -4801,9 +4803,34 @@
 		/** The names copies of the saved presets get (veins_1, veins_2, ...): a test for a cube name. */
 		function geoCopyTest() {
 			const bases = Object.keys(loadGeoPresets()).map(copyBaseName);
-			if (!bases.length) return () => false;
+			const pending = pendingCopies();
+			if (!bases.length || !pending.size) return () => false;
 			const re = new RegExp('^(' + bases.map(b => b.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')_\\d+$');
-			return (name) => re.test(String(name || ''));
+			// only copies not confirmed yet: once BlockPatcher's Confirm (or "Done") ran, they are part of the model
+			return (name) => pending.has(String(name || '')) && re.test(String(name || ''));
+		}
+		/*
+		 * Copies placed but not confirmed yet, by name, kept with the model (saved
+		 * in the .bbmodel), so outlines and right-click removal survive a reload
+		 * and stop once BlockPatcher's Confirm has applied them.
+		 */
+		function pendingCopies() {
+			const list = typeof Project !== 'undefined' && Project && Array.isArray(Project.mtg_pending_geo) ? Project.mtg_pending_geo : [];
+			return new Set(list);
+		}
+		function addPendingCopy(name) {
+			if (typeof Project === 'undefined' || !Project) return;
+			const list = Array.isArray(Project.mtg_pending_geo) ? Project.mtg_pending_geo.slice() : [];
+			if (!list.includes(name)) list.push(name);
+			Project.mtg_pending_geo = list;
+		}
+		function confirmCopies() {
+			if (typeof Project === 'undefined' || !Project) return;
+			const n = pendingCopies().size;
+			Project.mtg_pending_geo = [];
+			updateOverlay();
+			syncPanel();
+			if (n) Blockbench.showQuickMessage('Placed copies confirmed: no longer marked', 1200);
 		}
 
 		const overlays = [];
@@ -5024,6 +5051,7 @@
 			vue.overlay = settings.overlay || 'always';
 			vue.right_click_delete = settings.right_click_delete !== false;
 			vue.geo_outline = settings.geo_outline !== false;
+			vue.geo_pending = pendingCopies().size;
 			vue.show_grid = !!settings.show_grid;
 			const presets = loadGeoPresets();
 			vue.geo_presets = Object.keys(presets).sort().map(name => {
@@ -5066,6 +5094,7 @@
 							overlay: settings.overlay || 'always',
 							right_click_delete: settings.right_click_delete !== false,
 							geo_outline: settings.geo_outline !== false,
+							geo_pending: 0,
 							show_grid: !!settings.show_grid,
 							counts: { add: 0, cutout: 0, hollow: 0 },
 							geo_presets: [],
@@ -5087,6 +5116,7 @@
 						setOverlay(value) { setOverlay(value); },
 						setShowGrid(value) { settings.show_grid = !!value; saveSettings(); queueOverlay(); syncPanel(); },
 						setRightDelete(value) { settings.right_click_delete = !!value; saveSettings(); syncPanel(); },
+						confirmCopies() { confirmCopies(); },
 						setGeoOutline(value) { settings.geo_outline = !!value; saveSettings(); updateOverlay(); syncPanel(); },
 						setGrid(value) { setGrid(value); },
 						setName(mode, value) {
@@ -5154,7 +5184,12 @@
 								<div class="bgc_row" title="Mirror copies at random.">
 									<input type="checkbox" :checked="geo.mirror" @change="setGeo('geo_mirror', $event.target.checked)"><span>Random mirror</span>
 								</div>
-								<div class="bgc_row" title="An orange outline over every placed copy of a saved preset (veins_1, veins_2, ...), drawn on top of the model, so copies are easy to find. Right-click a copy to remove the whole copy.">
+								<div class="bgc_buttons" v-if="geo_pending">
+									<div class="bgc_button" @click="confirmCopies()" title="Stop marking the copies placed so far: no outline, and right-click no longer removes them. BlockPatcher's Confirm does this too.">
+										<i class="material-icons">done_all</i><span>Done: stop marking {{ geo_pending }} placed cop{{ geo_pending === 1 ? 'y' : 'ies' }}</span>
+									</div>
+								</div>
+								<div class="bgc_row" title="An orange outline over every placed copy of a saved preset (veins_1, veins_2, ...) until BlockPatcher's Confirm (or Done) applies them, drawn on top of the model so copies are easy to find. Right-click a copy to remove the whole copy.">
 									<input type="checkbox" :checked="geo_outline" @change="setGeoOutline($event.target.checked)"><span>Outline placed copies</span>
 								</div>
 							</template>
@@ -5266,6 +5301,11 @@
 
 		parts.push({
 			onload() {
+				// placed-but-not-confirmed geo copies, saved with the model
+				if (typeof Property === 'function' && typeof ModelProject !== 'undefined' && !(ModelProject.properties && ModelProject.properties.mtg_pending_geo)) {
+					try { pendingProperty = new Property(ModelProject, 'array', 'mtg_pending_geo', { default: [] }); } catch (e) { console.warn(e); }
+				}
+				window.MTG_confirmGeoCopies = confirmCopies;
 				styleNode = Blockbench.addCSS(`
 					[toolbar_item="block_grid_cube"] .icon, [menu_item="block_grid_cube"] > .icon,
 					[menu_item="block_grid_modeler_settings"] > .icon,
@@ -5378,6 +5418,9 @@
 				MenuBar.addAction(settingsAction, 'tools');
 			},
 			onunload() {
+				if (pendingProperty && pendingProperty.delete) pendingProperty.delete();
+				pendingProperty = null;
+				delete window.MTG_confirmGeoCopies;
 				window.removeEventListener('keydown', onKeyDown, true);
 				window.removeEventListener('wheel', onWheel, { capture: true });
 				window.removeEventListener('mouseup', onRightUp, true);
@@ -6698,6 +6741,8 @@
 			await Promise.all(waits);
 			Canvas.updateAll();
 			Undo.finishEdit(sessionTitle(s), { elements: added, outliner: true, textures: Texture.all.slice(), bitmap: true, uv_mode: true });
+			// geo preset copies placed so far are part of the model now: stop marking them
+			if (typeof window.MTG_confirmGeoCopies === 'function') window.MTG_confirmGeoCopies();
 			updateInterfacePanels();
 			Blockbench.showQuickMessage(s.uvOnly ? 'UV organized' : `${sessionTitle(s)} applied: ${oldCubes.length} → ${added.length} cubes`, 2500);
 		}
@@ -7124,7 +7169,7 @@
 		author: 'Shapescape',
 		description: 'Brushes for pixel art edges, highlights, shadows, noise and block cells, a colour reference panel, and a tool to add and cut out cubes on the block grid.',
 		icon: 'garage',
-		version: '1.26.0',
+		version: '1.27.0',
 		min_version: '5.0.0',
 		variant: 'both',
 		onload() {
