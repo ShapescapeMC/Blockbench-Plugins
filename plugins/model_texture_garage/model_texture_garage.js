@@ -3740,8 +3740,36 @@
 
 		// for a face along each axis: the two axes along the face [across, up the face]
 		const TANGENTS = { 0: [2, 1], 1: [0, 2], 2: [0, 1] };
+		/*
+		 * Standing presets (built facing north, south, east or west) are placed just
+		 * as they were modelled, only turned around Y: on a wall so their front
+		 * looks out of it, on top or underneath by the copy's turn.
+		 */
+		function standingPreset(preset) {
+			return !!(preset.frame && ['north', 'south', 'east', 'west'].includes(preset.frame.facing));
+		}
+		const yawStep = p => [p[2], p[1], -p[0]];
+		function yawTurns(preset, normal, rot) {
+			if (normal[1]) return ((rot % 4) + 4) % 4;
+			const f = FACINGS[preset.frame.facing];
+			let v = [0, 0, 0]; v[f[0]] = f[1];
+			for (let k = 0; k < 4; k++) {
+				if (v[0] === normal[0] && v[2] === normal[2]) return k;
+				v = yawStep(v);
+			}
+			return 0;
+		}
+		function savedSize(preset) {
+			const e = [0, 0, 0];
+			for (const c of preset.cubes) for (let i = 0; i < 3; i++) e[i] = Math.max(e[i], c.to[i]);
+			return e;
+		}
 		/** The box a preset takes on a face along `normal`, turned `rot` quarter turns: [x, y, z] sizes. */
 		function presetRegionSize(preset, normal, rot) {
+			if (standingPreset(preset)) {
+				const e = savedSize(preset);
+				return yawTurns(preset, normal, rot) % 2 ? [e[2], e[1], e[0]] : e;
+			}
 			const a = normal.findIndex(v => v !== 0);
 			const [ta, tb] = TANGENTS[a];
 			const size = [0, 0, 0];
@@ -3761,6 +3789,25 @@
 		 * (and mirror) part of that, for directions.
 		 */
 		function presetTransform(preset, region, normal, rot, mirror) {
+			if (standingPreset(preset)) {
+				const e = savedSize(preset), k = yawTurns(preset, normal, rot);
+				const f = FACINGS[preset.frame.facing][0];
+				const across = f === 2 ? 0 : 2; // mirroring flips the piece side to side, never front to back
+				const turnP = (q) => {
+					let p = q.slice();
+					if (mirror) p[across] = e[across] - p[across];
+					for (let i = 0; i < k; i++) p = yawStep(p);
+					return p;
+				};
+				// the turned box's low corner goes to the region's low corner
+				const corners = [0, 1, 2, 3].map(i => turnP([i & 1 ? e[0] : 0, 0, i & 2 ? e[2] : 0]));
+				const low = [0, 1, 2].map(i => Math.min(...corners.map(c => c[i])));
+				const map = (q) => { const p = turnP(q); return [0, 1, 2].map(i => region.from[i] + p[i] - low[i]); };
+				const o = map([0, 0, 0]);
+				const cols = [[1, 0, 0], [0, 1, 0], [0, 0, 1]].map(v => map(v).map((x, i) => Math.round(x - o[i])));
+				const M = [0, 1, 2].map(r => [cols[0][r], cols[1][r], cols[2][r]]);
+				return { map, M, o };
+			}
 			const a = normal.findIndex(v => v !== 0), out = normal[a] > 0;
 			const [ta, tb] = TANGENTS[a];
 			const W = preset.w, D = preset.d;
@@ -4325,7 +4372,8 @@
 		/** The preset's cubes in a region, turned and mirrored the way that spot always gets. */
 		/** The turn and mirror a copy gets at a spot: R's turns, plus a random one when that is on. */
 		function copyTurn(preset, region) {
-			const square = Math.abs(preset.w - preset.d) < 1e-6;
+			const e = standingPreset(preset) ? savedSize(preset) : [preset.w, 0, preset.d];
+			const square = Math.abs(e[0] - e[2]) < 1e-6;
 			const r = spotRandom(region.from, 1);
 			// presets that aren't square only take half turns at random, so they keep the size R gave them
 			const random = settings.geo_rotate ? (square ? Math.floor(r * 4) : Math.floor(r * 2) * 2) : 0;
@@ -6996,7 +7044,7 @@
 		author: 'Shapescape',
 		description: 'Brushes for pixel art edges, highlights, shadows, noise and block cells, a colour reference panel, and a tool to add and cut out cubes on the block grid.',
 		icon: 'garage',
-		version: '1.23.2',
+		version: '1.24.0',
 		min_version: '5.0.0',
 		variant: 'both',
 		onload() {
