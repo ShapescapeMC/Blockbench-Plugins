@@ -10,6 +10,11 @@ This plugin renders the model you have open into finished images and GIFs: still
 
 [Learn More](https://blockbench-plugins.readthedocs.io/en/latest/render_model/about.html)
 
+### VFX Cue Timeline
+This plugin places particle cues on a model's animations and plays them in Blockbench, while the cues live in one JSON file next to the model instead of inside the animations. The selected animation's cues play their real particles at their locators as you scrub, with their area drawn as a ring, and dragging a cue on the timeline writes it back to the file. Cues can wait for moments that gameplay decides, such as an arm hitting the ground.
+
+[Learn More](https://blockbench-plugins.readthedocs.io/en/latest/vfx_cue_timeline/about.html)
+
 ### System Template File Loader
 This plugin allows for easy importing of PNG and animation files into a project when the geometry file is located in the same directory as the other files. For example, when using a custom folder structure in the Regolith filter system template. It can currently read files from the same directory or from subdirectories.
 
